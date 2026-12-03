@@ -26,6 +26,8 @@ CATEGORIES: dict[str, tuple[str, str]] = {
     "prd": ("00-产品需求", "产品需求"),
     "design": ("01-系统设计", "系统设计"),
     "closure": ("01-系统设计", "系统设计"),
+    "quint": ("01-系统设计", "系统设计"),
+    "tla": ("01-系统设计", "系统设计"),
     "api": ("02-API记录", "API记录"),
     "task": ("03-执行任务", "执行任务"),
     "test": ("07-测试质量", "测试质量"),
@@ -290,6 +292,73 @@ def build_template(kind: str, title: str, domain: str, repo: Path) -> str:
             "        - cancelled\n"
             "waivers: []\n"
         )
+    if kind == "quint":
+        mod = (
+            "".join(p.capitalize() for p in re.split(r"[^A-Za-z0-9]+", domain) if p)
+            or "Domain"
+        )
+        return (
+            f"// {title} — Quint formal specification (compiles to TLA+/Apalache & ITF JSON traces)\n"
+            f"module {mod} {{\n"
+            "  var status: str\n"
+            "  var balance: int\n"
+            "  var escrow: int\n\n"
+            "  action init = all {\n"
+            '    status\' = "pending",\n'
+            "    balance' = 100,\n"
+            "    escrow' = 0,\n"
+            "  }\n\n"
+            "  action reserve = all {\n"
+            '    status == "pending",\n'
+            "    balance >= 50,\n"
+            '    status\' = "reserved",\n'
+            "    balance' = balance - 50,\n"
+            "    escrow' = escrow + 50,\n"
+            "  }\n\n"
+            "  action settle = all {\n"
+            '    status == "reserved",\n'
+            '    status\' = "completed",\n'
+            "    balance' = balance,\n"
+            "    escrow' = escrow,\n"
+            "  }\n\n"
+            "  action cancel = all {\n"
+            '    status == "reserved",\n'
+            '    status\' = "cancelled",\n'
+            "    balance' = balance + escrow,\n"
+            "    escrow' = 0,\n"
+            "  }\n\n"
+            "  action step = any { reserve, settle, cancel }\n\n"
+            "  val conservationInv = balance >= 0 and escrow >= 0 and (balance + escrow == 100)\n"
+            '  temporal eventuallySettled = eventually(status == "completed" or status == "cancelled")\n'
+            "}\n"
+        )
+    if kind == "tla":
+        mod = (
+            "".join(p.capitalize() for p in re.split(r"[^A-Za-z0-9]+", domain) if p)
+            or "Domain"
+        )
+        return (
+            f"---------------------------- MODULE {mod} ----------------------------\n"
+            f"\\* {title} — TLA+ formal specification (verify with TLC / Apalache)\n"
+            "EXTENDS Integers, TLC\n\n"
+            "VARIABLES status, balance, escrow\n"
+            "vars == <<status, balance, escrow>>\n\n"
+            'Init == status = "pending" /\\ balance = 100 /\\ escrow = 0\n\n'
+            "Reserve ==\n"
+            '  /\\ status = "pending" /\\ balance >= 50\n'
+            "  /\\ status' = \"reserved\" /\\ balance' = balance - 50 /\\ escrow' = escrow + 50\n\n"
+            "Settle ==\n"
+            '  /\\ status = "reserved"\n'
+            '  /\\ status\' = "completed" /\\ UNCHANGED <<balance, escrow>>\n\n'
+            "Cancel ==\n"
+            '  /\\ status = "reserved"\n'
+            "  /\\ status' = \"cancelled\" /\\ balance' = balance + escrow /\\ escrow' = 0\n\n"
+            "Next == Reserve \\/ Settle \\/ Cancel\n"
+            "Spec == Init /\\ [][Next]_vars /\\ WF_vars(Next)\n\n"
+            "ConservationInv == balance >= 0 /\\ escrow >= 0 /\\ balance + escrow = 100\n"
+            'EventuallyTerminal == <>(status \\in {"completed", "cancelled"})\n'
+            "=============================================================================\n"
+        )
     if kind == "api":
         return (
             f"# {title}\n\n"
@@ -387,7 +456,8 @@ def cmd_init(args: argparse.Namespace) -> int:
     cat_dirname, cat_heading = CATEGORIES[args.kind]
     safe_title = sanitize_filename(args.title)
     domain_slug = sanitize_slug(
-        args.domain or args.title, allow_default=(args.kind != "closure")
+        args.domain or args.title,
+        allow_default=(args.kind not in ("closure", "quint", "tla")),
     )
 
     if args.kind == "closure":
@@ -403,6 +473,12 @@ def cmd_init(args: argparse.Namespace) -> int:
             target = cat_dir / f"{domain_slug}.closure.yaml"
             link_label = f"{domain_slug}.closure.yaml（{args.title}）"
             rel_cat = cat_dirname
+    elif args.kind in ("quint", "tla"):
+        ext = "qnt" if args.kind == "quint" else "tla"
+        cat_dir = docs_root / cat_dirname
+        target = cat_dir / f"{domain_slug}.{ext}"
+        link_label = f"{domain_slug}.{ext}（{args.title}）"
+        rel_cat = cat_dirname
     else:
         cat_dir = docs_root / cat_dirname
         nn = next_number(cat_dir)
@@ -416,6 +492,20 @@ def cmd_init(args: argparse.Namespace) -> int:
 
     content = build_template(args.kind, args.title, domain_slug, repo)
     atomic_write(target, content)
+    if args.kind == "tla":
+        cfg_path = cat_dir / f"{domain_slug}.cfg"
+        if not cfg_path.exists():
+            atomic_write(
+                cfg_path,
+                "SPECIFICATION Spec\nINVARIANT ConservationInv\nPROPERTY EventuallyTerminal\n",
+            )
+            ensure_index_entry(
+                cat_dir / "README.md",
+                cat_heading,
+                f"{domain_slug}.cfg（{args.title} TLC 配置）",
+                cfg_path.name,
+                "TLC 模型检查配置",
+            )
     ensure_index_entry(
         cat_dir / "README.md",
         cat_heading,

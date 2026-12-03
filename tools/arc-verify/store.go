@@ -159,6 +159,24 @@ var storySchema = []string{
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_code_verify_results_lookup ON code_verify_results(plan_id, technique_id, id)`,
 	`CREATE INDEX IF NOT EXISTS idx_code_verify_results_run ON code_verify_results(plan_id, run_id, id)`,
+	`CREATE TABLE IF NOT EXISTS formal_verify_runs (
+		run_id TEXT PRIMARY KEY,
+		repo_root TEXT NOT NULL,
+		spec_path TEXT NOT NULL,
+		spec_sha256 TEXT NOT NULL,
+		engine TEXT NOT NULL,
+		kind TEXT NOT NULL,
+		verdict TEXT NOT NULL,
+		states_explored INTEGER NOT NULL DEFAULT 0,
+		proofs_verified INTEGER NOT NULL DEFAULT 0,
+		proofs_failed INTEGER NOT NULL DEFAULT 0,
+		summary_json TEXT NOT NULL DEFAULT '{}',
+		source_commit TEXT NOT NULL DEFAULT '',
+		source_tree_sha256 TEXT NOT NULL DEFAULT '',
+		receipt_sha256 TEXT NOT NULL,
+		created_at TEXT NOT NULL
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_formal_verify_lookup ON formal_verify_runs(repo_root, created_at)`,
 }
 
 // StoryLedger 通过具名私有互斥锁与数据库句柄管理六维验证账本（禁止暴露内部锁或DB）
@@ -414,4 +432,64 @@ func (l *StoryLedger) LatestRunID(storyID string) (string, error) {
 		return "", nil
 	}
 	return runID, err
+}
+
+// AppendFormalRun 向 formal_verify_runs 表追加不可变的形式化验证收据
+// 请求体
+// rec 形式化验证运行收据结构体
+// 响应体
+// err SQL写入失败错误
+func (l *StoryLedger) AppendFormalRun(rec FormalRunRecord) error {
+	// 1. 加锁补全时间戳并写入不可变收据记录
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if rec.CreatedAt == "" {
+		rec.CreatedAt = nowUTC()
+	}
+	_, err := l.db.Exec(
+		`INSERT INTO formal_verify_runs(
+			run_id, repo_root, spec_path, spec_sha256, engine, kind, verdict,
+			states_explored, proofs_verified, proofs_failed, summary_json,
+			source_commit, source_tree_sha256, receipt_sha256, created_at
+		) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		rec.RunID, rec.RepoRoot, rec.SpecPath, rec.SpecSHA256, rec.Engine, rec.Kind, rec.Verdict,
+		rec.StatesExplored, rec.ProofsVerified, rec.ProofsFailed, rec.SummaryJSON,
+		rec.SourceCommit, rec.SourceTreeSHA256, rec.ReceiptSHA256, rec.CreatedAt,
+	)
+	return err
+}
+
+// LatestFormalRun 按时间倒序查询指定仓库最近一条形式化验证收据
+// 请求体
+// repoRoot 规范化仓库根目录（为空时返回全库最新记录）
+// 响应体
+// rec 最新形式化验证收据指针（无记录时返回nil）
+// err 数据库查询错误
+func (l *StoryLedger) LatestFormalRun(repoRoot string) (*FormalRunRecord, error) {
+	// 1. 加锁按显式强类型分支查询最新 formal_verify_runs 记录
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	base := `SELECT run_id, repo_root, spec_path, spec_sha256, engine, kind, verdict,
+		states_explored, proofs_verified, proofs_failed, summary_json,
+		source_commit, source_tree_sha256, receipt_sha256, created_at
+	 FROM formal_verify_runs`
+	var row *sql.Row
+	if repoRoot != "" {
+		row = l.db.QueryRow(base+` WHERE repo_root=? ORDER BY created_at DESC, rowid DESC LIMIT 1`, repoRoot)
+	} else {
+		row = l.db.QueryRow(base + ` ORDER BY created_at DESC, rowid DESC LIMIT 1`)
+	}
+	var rec FormalRunRecord
+	err := row.Scan(
+		&rec.RunID, &rec.RepoRoot, &rec.SpecPath, &rec.SpecSHA256, &rec.Engine, &rec.Kind, &rec.Verdict,
+		&rec.StatesExplored, &rec.ProofsVerified, &rec.ProofsFailed, &rec.SummaryJSON,
+		&rec.SourceCommit, &rec.SourceTreeSHA256, &rec.ReceiptSHA256, &rec.CreatedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &rec, nil
 }

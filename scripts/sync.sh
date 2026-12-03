@@ -50,6 +50,14 @@ def build_inline_bundle(src_dir: Path, name: str, managed: set[str]) -> str:
         catalog = src_dir / "references" / "code-testing-catalog.md"
         if catalog.is_file():
             chunks.append(catalog.read_text(encoding="utf-8").rstrip())
+        formal_ref = src_dir / "references" / "formal-and-conformance.md"
+        if formal_ref.is_file():
+            chunks.append(formal_ref.read_text(encoding="utf-8").rstrip())
+    if name == "arc-audit":
+        for ref_name in ("design-and-acceptance.md", "appsec-and-review.md"):
+            ref_path = src_dir / "references" / ref_name
+            if ref_path.is_file():
+                chunks.append(ref_path.read_text(encoding="utf-8").rstrip())
     cheat = src_dir / "references" / "cheatsheet.md"
     if cheat.is_file():
         chunks.append(cheat.read_text(encoding="utf-8").rstrip())
@@ -149,8 +157,10 @@ for sc in (
     "scripts/install_arc.sh",
     "scripts/arc-wave.py",
     "skills/arc-code/scripts/gate.sh",
+    "skills/arc-audit/scripts/cost-and-risk-scan.py",
     "skills/arc-audit/scripts/security-scan.py",
     "skills/arc-plan/scripts/check_closure.py",
+    "skills/arc-plan/scripts/closure_formal.py",
     "skills/arc-plan/scripts/docs_scaffold.py",
     "skills/arc-plan/scripts/github_health.py",
     "skills/check/scripts/push_summary.py",
@@ -221,7 +231,7 @@ if pool.is_dir():
 if errors:
     print("\n".join(f"FAIL: {e}" for e in errors), file=sys.stderr)
     sys.exit(1)
-print(f"OK: validated 6 lean skills, openai.yaml bounds, 11 shared stack specs, 10 scripts, host mounts, and {extra_checked} linked agent roots.")
+print(f"OK: validated 6 lean skills, openai.yaml bounds, 11 shared stack specs, 12 scripts, host mounts, and {extra_checked} linked agent roots.")
 PY
 }
 
@@ -239,8 +249,10 @@ chmod +x \
   "$ROOT/scripts/install_arc.sh" \
   "$ROOT/scripts/arc-wave.py" \
   "$ROOT/skills/arc-code/scripts/gate.sh" \
+  "$ROOT/skills/arc-audit/scripts/cost-and-risk-scan.py" \
   "$ROOT/skills/arc-audit/scripts/security-scan.py" \
   "$ROOT/skills/arc-plan/scripts/check_closure.py" \
+  "$ROOT/skills/arc-plan/scripts/closure_formal.py" \
   "$ROOT/skills/arc-plan/scripts/docs_scaffold.py" \
   "$ROOT/skills/arc-plan/scripts/github_health.py" \
   "$ROOT/skills/check/scripts/push_summary.py" \
@@ -286,6 +298,14 @@ def build_inline_bundle(src_dir: Path, name: str) -> str:
         catalog = src_dir / "references" / "code-testing-catalog.md"
         if catalog.is_file():
             chunks.append(catalog.read_text(encoding="utf-8").rstrip())
+        formal_ref = src_dir / "references" / "formal-and-conformance.md"
+        if formal_ref.is_file():
+            chunks.append(formal_ref.read_text(encoding="utf-8").rstrip())
+    if name == "arc-audit":
+        for ref_name in ("design-and-acceptance.md", "appsec-and-review.md"):
+            ref_path = src_dir / "references" / ref_name
+            if ref_path.is_file():
+                chunks.append(ref_path.read_text(encoding="utf-8").rstrip())
     cheat = src_dir / "references" / "cheatsheet.md"
     if cheat.is_file():
         chunks.append(cheat.read_text(encoding="utf-8").rstrip())

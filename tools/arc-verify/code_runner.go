@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -52,15 +53,42 @@ func runCodeVerifyPlan(ledger *StoryLedger, plan *CodeVerifyPlan, opts CodeRunOp
 	sourceCommit := currentGitHead(absRoot)
 	sourceTreeSHA := sourceWorktreeDigestExcluding(absRoot, ledger.path)
 
-	// 3. 逐项执行测试、解析产物指标并追加带修订绑定的不可变收据
-	results := make([]CodeResultRecord, 0, len(selected))
+	// 3. 按隔离可并发项与重负载/构建锁敏感项分阶段执行，并按确定性计划顺序写入不可变账本
+	jobs := opts.ParallelJobs
+	if jobs <= 0 {
+		jobs = 4
+	}
+	results := make([]CodeResultRecord, len(selected))
+	var parallelIdx, serialIdx []int
+	for i, tech := range selected {
+		if jobs > 1 && isParallelSafeTechnique(tech.TechniqueID) {
+			parallelIdx = append(parallelIdx, i)
+		} else {
+			serialIdx = append(serialIdx, i)
+		}
+	}
+	if len(parallelIdx) > 0 {
+		sem := make(chan struct{}, min(jobs, len(parallelIdx)))
+		var wg sync.WaitGroup
+		for _, idx := range parallelIdx {
+			wg.Add(1)
+			go func(slot int, tech PlannedTechnique) {
+				defer wg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				results[slot] = executeCodeTechnique(plan, tech, runID, absRoot, sourceCommit, sourceTreeSHA, opts, cache)
+			}(idx, selected[idx])
+		}
+		wg.Wait()
+	}
+	for _, idx := range serialIdx {
+		results[idx] = executeCodeTechnique(plan, selected[idx], runID, absRoot, sourceCommit, sourceTreeSHA, opts, cache)
+	}
 	passedN, failedN, blockedN := 0, 0, 0
-	for _, tech := range selected {
-		rec := executeCodeTechnique(plan, tech, runID, absRoot, sourceCommit, sourceTreeSHA, opts, cache)
+	for _, rec := range results {
 		if err := ledger.AppendCodeResult(rec); err != nil {
 			return nil, err
 		}
-		results = append(results, rec)
 		switch Verdict(rec.Verdict) {
 		case VerdictPass:
 			passedN++
@@ -192,12 +220,15 @@ func executeCodeTechnique(
 		return rec
 	}
 
-	// 3. 创建产物目录并以带超时上下文运行真实测试命令
+	// 3. 创建产物目录并对内置自宿主验证引擎（反假绿审计 / 形式化模型检查）走进程内快速直连执行
 	if err := os.MkdirAll(artDir, 0o755); err != nil {
 		rec.Verdict = string(VerdictBlocked)
 		rec.MissingPrerequisite = "create artifact dir: " + err.Error()
 		rec.ReceiptSHA256 = computeCodeResultSHA256(rec)
 		return rec
+	}
+	if handled, builtInRec := tryExecuteBuiltInTechnique(rec, tech, absRootFrom(repoRoot), artDir, opts.TimeoutSec); handled {
+		return builtInRec
 	}
 	timeoutSec := opts.TimeoutSec
 	if timeoutSec <= 0 {

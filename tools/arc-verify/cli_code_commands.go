@@ -54,7 +54,7 @@ func cmdCode(args []string) int {
 func cmdCodeCatalog(args []string) int {
 	// 1. 解析过滤参数与输出格式标志
 	fl := flag.NewFlagSet("code catalog", flag.ContinueOnError)
-	lang := fl.String("lang", "", "filter by language: rust | go | typescript | python | c_cpp")
+	lang := fl.String("lang", "", "filter by language: rust | go | typescript | python | c_cpp | kotlin | swift | arkts | multi")
 	tierStr := fl.String("tier", "", "filter max priority tier: P0 | P1 | P2 | P3")
 	tech := fl.String("technique", "", "filter by single technique ID")
 	withCov := fl.Bool("with-coverage", true, "include 8 code coverage metric definitions")
@@ -119,10 +119,10 @@ func cmdCodePlan(args []string) int {
 	// 1. 解析仓库路径、层级阈值、工具探测开关与持久化标志
 	fl := flag.NewFlagSet("code plan", flag.ContinueOnError)
 	repoDir := fl.String("repo", ".", "repository root")
-	lang := fl.String("lang", "", "override primary language")
-	tierStr := fl.String("max-tier", "P1", "target priority tier: P0 | P1 | P2 | P3")
+	lang := fl.String("lang", "", "override target language (default: all detected languages)")
+	tierStr := fl.String("max-tier", "P3", "target priority tier: P0 | P1 | P2 | P3")
 	planID := fl.String("plan-id", "", "custom plan_id")
-	strict := fl.Bool("strict", false, "promote applicable harness-based techniques in max-tier to REQUIRED")
+	strict := fl.Bool("strict", true, "promote applicable harness-based techniques in max-tier to REQUIRED")
 	allApp := fl.Bool("all-applicable", false, "mark all applicable techniques REQUIRED regardless of tier")
 	noProbe := fl.Bool("no-probe", false, "skip local tool probing")
 	saveDB := fl.Bool("save", false, "persist generated plan into verification ledger")
@@ -212,14 +212,15 @@ func cmdCodeRun(args []string) int {
 	repoDir := fl.String("repo", ".", "repository root")
 	planFile := fl.String("plan", "", "optional saved YAML/JSON plan file or stored plan_id")
 	planID := fl.String("plan-id", "", "optional plan_id")
-	lang := fl.String("lang", "", "override primary language")
-	tierStr := fl.String("max-tier", "P1", "target priority tier: P0 | P1 | P2 | P3")
+	lang := fl.String("lang", "", "override target language (default: all detected languages)")
+	tierStr := fl.String("max-tier", "P3", "target priority tier: P0 | P1 | P2 | P3")
 	techCSV := fl.String("technique", "", "comma-separated technique IDs to run")
 	incRec := fl.Bool("include-recommended", false, "also execute RECOMMENDED items")
-	strict := fl.Bool("strict", false, "strict harness planning")
+	strict := fl.Bool("strict", true, "strict harness planning")
 	dryRun := fl.Bool("dry-run", false, "evaluate prerequisites as BLOCKED without executing commands")
 	allowUnchecked := fl.Bool("allow-unchecked-harness", false, "run even when static harness check is negative")
 	timeoutSec := fl.Int("timeout", 300, "per-technique command timeout seconds")
+	jobs := fl.Int("jobs", 4, "parallel worker count for isolated verification checks (1 = sequential)")
 	format := fl.String("format", "json", "output format: json | ai-md")
 	dbPath := fl.String("db", defaultVerifyDB, "ledger database path")
 	pos, err := parseInterleavedFlags(fl, args)
@@ -268,6 +269,7 @@ func cmdCodeRun(args []string) int {
 		DryRun:                *dryRun,
 		AllowUncheckedHarness: *allowUnchecked,
 		TimeoutSec:            *timeoutSec,
+		ParallelJobs:          *jobs,
 		RepoRoot:              runRepoRoot,
 	})
 	if err != nil {
@@ -351,8 +353,8 @@ func cmdCodeGate(args []string) int {
 	graphID := fl.String("graph", "", "alias for --plan")
 	storyID := fl.String("story", "", "alias for --plan")
 	runID := fl.String("run", "", "optional run_id")
-	tierStr := fl.String("min-tier", "", "minimum required tier: P0 | P1 | P2 | P3")
-	reqOverlooked := fl.Bool("require-overlooked", false, "require mutation, property, and fuzz checks when applicable")
+	tierStr := fl.String("min-tier", "", "minimum required tier: P0 | P1 | P2 | P3 (defaults to plan max_tier)")
+	reqOverlooked := fl.Bool("require-overlooked", true, "require mutation, property, and fuzz checks when applicable")
 	format := fl.String("format", "json", "output format: json | ai-md")
 	dbPath := fl.String("db", defaultVerifyDB, "ledger database path")
 	if _, err := parseInterleavedFlags(fl, args); err != nil {

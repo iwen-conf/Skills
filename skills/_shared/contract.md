@@ -9,7 +9,7 @@ Shared invariants for all 6 skills. Load stack-specific `_shared/*.md` files onl
 | `arc-plan` | Index cache (`arc idx`), on-demand `docs/` specs (`docs-standard.md`), frozen contracts, dependency records, `.arc/arc.db` tasks | Application or test source code |
 | `arc-code` | Source, tests, and touched configs inside `write_scope` | Files outside `write_scope`, live deploys |
 | `arc-verify` | Tests, fixtures, immutable `.arc/arc.db` receipts | Production source edits |
-| `arc-audit` | Read-only reports under `.arc/artifacts/` | Any source, config, or DB mutation |
+| `arc-audit` | Read-only design reviews, live acceptance screenshots/reports, and security/cost reports under `.arc/artifacts/` | Source, config, or DB mutation (unless user explicitly authorizes Mode 2 repair, which delegates to `arc-code` + `gate.sh` + live re-acceptance) |
 | `check` | Pre-push Added/Deleted Markdown ledger, Git commits, PRs, tags, release builds, authorized CNB actions | Unverified edits or unowned dirty files |
 | `lazycat` | Wrapper manifests (`package.yml`, `lzc-*.yml`), `.lpk` artifacts | Unauthorized upstream business-code edits |
 

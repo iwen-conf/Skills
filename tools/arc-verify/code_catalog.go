@@ -108,16 +108,17 @@ func codeEvidenceDefaults(techID string, rawArtifacts []string) CodeEvidenceSpec
 	}
 }
 
-// allCodeTechniques 返回完整有序的26项代码级测试技术目录（#1..#26）
+// allCodeTechniques 返回完整有序的34项代码级测试技术目录（#1..#34）
 // 请求体
 // 无
 // 响应体
-// specs 按序号1..26排列的测试技术规格切片
+// specs 按序号1..34排列的测试技术规格切片
 func allCodeTechniques() []CodeTechniqueSpec {
-	// 1. 合并基础与进阶两段目录确保完整覆盖全部26项代码级测试技术
-	out := make([]CodeTechniqueSpec, 0, 26)
+	// 1. 合并基础(#1-#13)、进阶(#14-#26)与企业深度(#27-#34)三段目录
+	out := make([]CodeTechniqueSpec, 0, 34)
 	out = append(out, coreCodeTechniques()...)
 	out = append(out, advancedCodeTechniques()...)
+	out = append(out, enterpriseCodeTechniques()...)
 	return out
 }
 
@@ -137,7 +138,7 @@ func coreCodeTechniques() []CodeTechniqueSpec {
 			Purpose:        "验证函数、方法的正确性",
 			Category:       CategoryFunctional,
 			Priority:       TierP0,
-			Languages:      []string{"rust", "go", "typescript", "python", "c_cpp"},
+			Languages:      []string{"rust", "go", "typescript", "python", "c_cpp", "kotlin", "swift", "arkts"},
 			TriggerSignals: []string{"always_baseline", "has_tests"},
 			Tools: []CodeToolAdapter{
 				{Language: "rust", ToolName: "cargo test", ProbeBin: "cargo", ProbeArgs: []string{"--version"}, DefaultCmd: "cargo test --workspace --lib", ReportFormat: "stdout", InstallHint: "rustup toolchain install stable"},
@@ -145,6 +146,9 @@ func coreCodeTechniques() []CodeTechniqueSpec {
 				{Language: "typescript", ToolName: "vitest", ProbeBin: "npx", ProbeArgs: []string{"--no-install", "vitest", "--version"}, DefaultCmd: "npx vitest run", ReportFormat: "json", InstallHint: "npm i -D vitest"},
 				{Language: "python", ToolName: "pytest", ProbeBin: "pytest", ProbeArgs: []string{"--version"}, DefaultCmd: "pytest -q", ReportFormat: "junit", InstallHint: "pip install pytest"},
 				{Language: "c_cpp", ToolName: "ctest", ProbeBin: "ctest", ProbeArgs: []string{"--version"}, DefaultCmd: "ctest --output-on-failure", ReportFormat: "stdout", InstallHint: "安装 CMake/CTest"},
+				{Language: "kotlin", ToolName: "gradle test", ProbeBin: "gradle", ProbeArgs: []string{"--version"}, DefaultCmd: "./gradlew test", ReportFormat: "junit", InstallHint: "安装 JDK 与 Gradle/gradlew"},
+				{Language: "swift", ToolName: "swift test", ProbeBin: "swift", ProbeArgs: []string{"--version"}, DefaultCmd: "swift test", ReportFormat: "stdout", InstallHint: "安装 Swift 工具链"},
+				{Language: "arkts", ToolName: "hvigorw test", ProbeBin: "hvigorw", ProbeArgs: []string{"--version"}, DefaultCmd: "hvigorw test", ReportFormat: "stdout", InstallHint: "安装 HarmonyOS hvigorw 工具链"},
 			},
 			Metrics: []CodeMetricSpec{
 				{Name: "tests_passed", Unit: "count", Direction: DirHigherIsBetter, Description: "通过的单元测试数"},
@@ -163,7 +167,7 @@ func coreCodeTechniques() []CodeTechniqueSpec {
 			Purpose:        "验证代码模块之间的协作",
 			Category:       CategoryFunctional,
 			Priority:       TierP0,
-			Languages:      []string{"rust", "go", "typescript", "python", "c_cpp"},
+			Languages:      []string{"rust", "go", "typescript", "python", "c_cpp", "kotlin", "swift", "arkts"},
 			TriggerSignals: []string{"has_multi_module", "has_tests", "always_baseline"},
 			Tools: []CodeToolAdapter{
 				{Language: "rust", ToolName: "cargo test", ProbeBin: "cargo", ProbeArgs: []string{"--version"}, DefaultCmd: "cargo test --workspace --tests", ReportFormat: "stdout", InstallHint: "rustup toolchain install stable"},
@@ -171,6 +175,9 @@ func coreCodeTechniques() []CodeTechniqueSpec {
 				{Language: "typescript", ToolName: "vitest", ProbeBin: "npx", ProbeArgs: []string{"--no-install", "vitest", "--version"}, DefaultCmd: "npx vitest run", ReportFormat: "json", InstallHint: "npm i -D vitest"},
 				{Language: "python", ToolName: "pytest", ProbeBin: "pytest", ProbeArgs: []string{"--version"}, DefaultCmd: "pytest", ReportFormat: "junit", InstallHint: "pip install pytest"},
 				{Language: "c_cpp", ToolName: "ctest", ProbeBin: "ctest", ProbeArgs: []string{"--version"}, DefaultCmd: "ctest --output-on-failure", ReportFormat: "stdout", InstallHint: "安装 CMake/CTest"},
+				{Language: "kotlin", ToolName: "gradle check", ProbeBin: "gradle", ProbeArgs: []string{"--version"}, DefaultCmd: "./gradlew check", ReportFormat: "junit", InstallHint: "安装 JDK 与 Gradle/gradlew"},
+				{Language: "swift", ToolName: "swift test", ProbeBin: "swift", ProbeArgs: []string{"--version"}, DefaultCmd: "swift test", ReportFormat: "stdout", InstallHint: "安装 Swift 工具链"},
+				{Language: "arkts", ToolName: "hvigorw ohosTest", ProbeBin: "hvigorw", ProbeArgs: []string{"--version"}, DefaultCmd: "hvigorw ohosTest", ReportFormat: "stdout", InstallHint: "安装 HarmonyOS hvigorw 工具链"},
 			},
 			Metrics: []CodeMetricSpec{
 				{Name: "tests_passed", Unit: "count", Direction: DirHigherIsBetter, Description: "通过的模块集成用例数"},
@@ -188,7 +195,7 @@ func coreCodeTechniques() []CodeTechniqueSpec {
 			Purpose:        "测量测试执行过哪些代码（细分行/语句/函数/分支/条件/决策/MC-DC/路径8项指标）",
 			Category:       CategoryCoverage,
 			Priority:       TierP0,
-			Languages:      []string{"rust", "go", "typescript", "python", "c_cpp"},
+			Languages:      []string{"rust", "go", "typescript", "python", "c_cpp", "kotlin", "swift"},
 			TriggerSignals: []string{"always_baseline", "has_tests"},
 			Tools: []CodeToolAdapter{
 				{Language: "rust", ToolName: "cargo-llvm-cov", ProbeBin: "cargo", ProbeArgs: []string{"llvm-cov", "--version"}, DefaultCmd: "cargo llvm-cov --workspace --summary-only --json", ReportFormat: "json", InstallHint: "cargo install cargo-llvm-cov && rustup component add llvm-tools-preview", SupportedCoverage: []CoverageMetricKind{CovLine, CovStatement, CovFunction, CovBranch, CovMCDC}},
@@ -196,6 +203,8 @@ func coreCodeTechniques() []CodeTechniqueSpec {
 				{Language: "typescript", ToolName: "vitest coverage", ProbeBin: "npx", ProbeArgs: []string{"--no-install", "vitest", "--version"}, DefaultCmd: "npx vitest run --coverage --coverage.reporter=json-summary --coverage.reportsDirectory=\"$ARC_CODE_ARTIFACT_DIR\"", ReportFormat: "json", InstallHint: "npm i -D @vitest/coverage-v8", SupportedCoverage: []CoverageMetricKind{CovLine, CovStatement, CovFunction, CovBranch}},
 				{Language: "python", ToolName: "pytest-cov", ProbeBin: "pytest", ProbeArgs: []string{"--version"}, DefaultCmd: "pytest --cov --cov-branch --cov-report=json:\"$ARC_CODE_ARTIFACT_DIR/coverage.json\"", ReportFormat: "json", InstallHint: "pip install pytest-cov", SupportedCoverage: []CoverageMetricKind{CovLine, CovStatement, CovFunction, CovBranch}},
 				{Language: "c_cpp", ToolName: "llvm-cov", ProbeBin: "llvm-cov", ProbeArgs: []string{"--version"}, DefaultCmd: `[ -n "$LLVM_COV_BIN" ] && [ -f default.profdata ] && llvm-cov export -summary-only -instr-profile=default.profdata "$LLVM_COV_BIN"`, ReportFormat: "json", InstallHint: "安装 LLVM 工具链并设置 LLVM_COV_BIN 与 default.profdata", SupportedCoverage: []CoverageMetricKind{CovLine, CovFunction, CovBranch, CovMCDC}},
+				{Language: "kotlin", ToolName: "jacoco / kover", ProbeBin: "gradle", ProbeArgs: []string{"--version"}, DefaultCmd: "./gradlew koverXmlReport || ./gradlew jacocoTestReport", ReportFormat: "xml", InstallHint: "配置 Gradle Kover 或 JaCoCo 插件", SupportedCoverage: []CoverageMetricKind{CovLine, CovBranch}},
+				{Language: "swift", ToolName: "swift coverage", ProbeBin: "swift", ProbeArgs: []string{"--version"}, DefaultCmd: "swift test --enable-code-coverage", ReportFormat: "json", InstallHint: "安装 Swift 工具链", SupportedCoverage: []CoverageMetricKind{CovLine, CovFunction, CovBranch}},
 			},
 			Metrics: []CodeMetricSpec{
 				{Name: "line_pct", Unit: "pct", Direction: DirHigherIsBetter, Description: "行覆盖率百分比"},

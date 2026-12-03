@@ -81,6 +81,7 @@ func profileRepository(repoRoot string, probeTools bool) (*RepoCodeProfile, erro
 			profile.Manifests = append(profile.Manifests, rel)
 			scanManifestSignals(rel, lowBase, path, featureSeen, memberSeen, addSignal)
 		}
+		scanExtendedRepoArtifacts(rel, lowRel, lowBase, ext, addHarness, addSignal)
 		if strings.Contains(lowRel, "fuzz/fuzz_targets/") && ext == ".rs" {
 			target := strings.TrimSuffix(base, ".rs")
 			addHarness("fuzz_targets", target)
@@ -96,6 +97,9 @@ func profileRepository(repoRoot string, probeTools bool) (*RepoCodeProfile, erro
 		}
 
 		lang := detectSourceLanguage(ext)
+		if lang == "" {
+			lang = detectExtendedLanguage(ext)
+		}
 		if lang == "" {
 			return nil
 		}
@@ -120,6 +124,7 @@ func profileRepository(repoRoot string, probeTools bool) (*RepoCodeProfile, erro
 			return nil
 		}
 		scanSourceCodeFile(lang, rel, string(raw), testFile, addHarness, addSignal)
+		scanExtendedCodeSignals(lang, rel, string(raw), testFile, addHarness, addSignal)
 		return nil
 	})
 	if walkErr != nil {
@@ -196,10 +201,10 @@ func profileRepository(repoRoot string, probeTools bool) (*RepoCodeProfile, erro
 // plan 编译完成且含内容指纹的代码测试计划指针
 // err 目录剖析或参数错误
 func buildCodeVerifyPlan(repoRoot string, opts CodePlanOptions) (*CodeVerifyPlan, error) {
-	// 1. 剖析仓库语言、夹具、风险信号与工具状态
+	// 1. 剖析仓库语言、夹具、风险信号与工具状态（默认最高档 TierP3 全量严苛覆盖）
 	maxTier := opts.MaxTier
 	if maxTier == TierUnspecified {
-		maxTier = TierP1
+		maxTier = TierP3
 	}
 	profile, err := profileRepository(repoRoot, opts.ProbeTools)
 	if err != nil {
@@ -210,8 +215,15 @@ func buildCodeVerifyPlan(repoRoot string, opts CodePlanOptions) (*CodeVerifyPlan
 		cache = buildToolProbeCache(profile.Languages)
 	}
 	targetLang := strings.ToLower(strings.TrimSpace(opts.Language))
-	if targetLang == "" {
+	var targetLangs []string
+	if targetLang == "" || targetLang == "all" {
 		targetLang = profile.PrimaryLanguage
+		targetLangs = append(targetLangs, profile.Languages...)
+		if len(targetLangs) == 0 && targetLang != "" {
+			targetLangs = []string{targetLang}
+		}
+	} else {
+		targetLangs = []string{targetLang}
 	}
 	planID := strings.TrimSpace(opts.PlanID)
 	if planID == "" {
@@ -222,7 +234,7 @@ func buildCodeVerifyPlan(repoRoot string, opts CodePlanOptions) (*CodeVerifyPlan
 		planID = base + "_code_verify"
 	}
 
-	// 2. 构建命中信号映射并逐项评估26个测试技术
+	// 2. 构建命中信号映射并逐项评估全部34个测试技术（支持全栈多语言联合规划）
 	sigMap := map[string]bool{}
 	for _, hit := range profile.RiskSignals {
 		sigMap[hit.Signal] = true
@@ -231,12 +243,13 @@ func buildCodeVerifyPlan(repoRoot string, opts CodePlanOptions) (*CodeVerifyPlan
 		PlanID:          planID,
 		RepoRoot:        profile.RepoRoot,
 		PrimaryLanguage: targetLang,
+		TargetLanguages: targetLangs,
 		MaxTier:         maxTier,
 		Profile:         *profile,
 		CreatedAt:       nowUTC(),
 	}
 	for _, spec := range allCodeTechniques() {
-		planned := evaluateTechniqueForPlan(spec, targetLang, maxTier, opts, profile, sigMap, cache)
+		planned := evaluateTechniqueForLanguages(spec, targetLangs, maxTier, opts, profile, sigMap, cache)
 		plan.Techniques = append(plan.Techniques, planned)
 		switch planned.Status {
 		case SelectRequired:

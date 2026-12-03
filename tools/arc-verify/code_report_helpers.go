@@ -53,7 +53,11 @@ func renderCatalogMarkdown(items []CodeTechniqueSpec, covMetrics []CoverageMetri
 func renderCodePlanMarkdown(plan *CodeVerifyPlan) string {
 	// 1. 输出计划头部概览、统计计数与仓库扫描命中的真实代码风险出处
 	var b strings.Builder
-	fmt.Fprintf(&b, "## Code Verification Plan `%s` (`%s`, max-tier `%s`)\n\n", plan.PlanID, plan.PrimaryLanguage, plan.MaxTier)
+	langHeader := plan.PrimaryLanguage
+	if len(plan.TargetLanguages) > 1 {
+		langHeader = strings.Join(plan.TargetLanguages, "+")
+	}
+	fmt.Fprintf(&b, "## Code Verification Plan `%s` (`%s`, max-tier `%s`)\n\n", plan.PlanID, langHeader, plan.MaxTier)
 	fmt.Fprintf(&b, "- Repo: `%s` · Plan SHA256: `%s`\n", plan.RepoRoot, plan.PlanSHA256)
 	fmt.Fprintf(&b, "- Selection: **%d** REQUIRED · **%d** RECOMMENDED · **%d** DEFERRED · **%d** NOT_APPLICABLE\n\n",
 		plan.RequiredCount, plan.RecommendedCount, plan.DeferredCount, plan.NotApplicableCount)
@@ -255,8 +259,8 @@ code{color:#f8fafc;background:#334155;padding:1px 5px;border-radius:4px}
 	}
 	b.WriteString("</section>\n")
 
-	// 3. 中栏渲染 KPI 与26项测试技术矩阵
-	b.WriteString("<section><h2>26 Code-Level Techniques Matrix</h2>\n")
+	// 3. 中栏渲染 KPI 与全量测试技术矩阵
+	fmt.Fprintf(&b, "<section><h2>%d Code-Level Techniques Matrix</h2>\n", len(doc.Plan.Techniques))
 	fmt.Fprintf(&b, `<div class="grid4">
 <div class="metric"><b>%d/%d</b>Passed</div>
 <div class="metric"><b>%d</b>Failed</div>

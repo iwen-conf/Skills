@@ -1,4 +1,4 @@
 interface:
   display_name: "Arc Verify"
-  short_description: "Run 26 code-level tests and 6D Storyline E2E verification."
+  short_description: "Run 34 code tests, TLA+/Quint formal proofs, and 6D E2E."
   default_prompt: "Use $arc-verify following AGENTS.md, ../_shared/contract.md, and references/cheatsheet.md."

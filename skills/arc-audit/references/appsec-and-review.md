@@ -56,7 +56,7 @@ Check every touched surface against these high-yield defect classes:
    - Never classify naming preferences or custom error envelopes as RFC violations.
 2. **Diff Public-Symbol & Deletion Side-Effect Review**:
    - Frame every review finding around **business impact & side effects** (`原有保障 -> 破坏/删除后产生的业务副作用`), citing exact **`涉及文件 (file:line)`** and minimal remedy — never nitpicky code-mechanics prose detached from user/data/caller impact.
-   - For every modified/removed/renamed public symbol (exported func/type, route, JSON tag, DB column, config key, event), verify all 8 `arc idx` impact surfaces (`../../_shared/handoff.md` §1). Any remaining caller outside the diff referencing a removed/changed symbol is a `HIGH` (`confirmed`) finding.
+   - For every modified/removed/renamed public symbol (exported func/type, route, JSON tag, DB column, config key, event), verify all 8 `arc idx` impact surfaces (`~/.agents/skills/_shared/handoff.md` §1). Any remaining caller outside the diff referencing a removed/changed symbol is a `HIGH` (`confirmed`) finding.
 3. **Over-Engineering & Code-Rot Net-Reduction Ledger (`code-rot` Family G)**:
    - Tag avoidable complexity on one line per finding: `file:line: <tag> <what>. <minimal replacement>.` using tags:
      - `yagni` — interface with 1 implementation, factory with 1 product, or pass-through wrapper with 1 caller (unless required by an architectural boundary/test seam)
@@ -64,3 +64,16 @@ Check every touched surface against these high-yield defect classes:
      - `native` — third-party dependency duplicating a built-in browser/CSS/DB/SDK feature
      - `delete` / `shrink` — unread flags/options, orphaned imports/helpers, or verbose indirection replaceable with direct logic
    - Close health/debt reviews with a concrete reduction estimate: `net: -<N> lines, -<M> deps possible` plus a coverage table listing unchecked scope (never claim "safe" — state `"no findings in checked scope"`).
+
+---
+
+## 5. Cost, Billing & FinOps Runaway Audit Matrix (`成本与资源失控深审`)
+
+Run `~/.agents/skills/arc-audit/scripts/cost-and-risk-scan.py . --diff --task-slug <slug>` first to triage whether a diff touches high-risk security, money, destructive data, or cost surfaces. When `MODE_3_DEEP_SECURITY_COST_AUDIT` triggers, audit every touched path against these runaway-cost failure classes (applying the §2 Disproof Gate so only reachable, unguarded hazards are reported):
+
+| Cost Domain | High-Yield Runaway Patterns to Probe | Minimum Proof Required |
+|---|---|---|
+| **LLM, Agent & Paid External APIs** | LLM / embedding / SMS / OCR / payment / map API calls inside `for`/`while` loops without batching; generation or agentic loops missing `max_tokens` / `max_output_tokens` / `maxSteps` / wall-clock timeout; unbounded prompt/RAG context growth; missing per-user/per-tenant spend quota, rate limit, or idempotency key on paid actions. | Entry -> loop/call trace showing missing token/step/rate ceiling (`file:line`) |
+| **Database IOPS, Scans & N+1** | N+1 `.Query`/`.Exec`/`prisma.*` inside loops; `SELECT ... FROM` on growing tables missing `LIMIT`/keyset pagination or index coverage; full-table `COUNT(*)` / export endpoints callable repeatedly without bounds; large JSON/BLOB columns fetched in list views. | Query callsite + loop or missing bound/index (`file:line`) |
+| **Cloud Egress, Storage & Polling Storms** | Frontend `setInterval` `< 5s` or Go `time.NewTicker` / Python sleep loops `< 5s` without jitter, backoff, or visibility pause; uncached large S3/OSS/CDN downloads or public presigned URLs lacking expiry/size limits; verbose debug/payload logging in hot paths inflating log ingestion bills. | Timer/handler/logger callsite + missing cache/backoff/cap (`file:line`) |
+| **Serverless, Workers & Queue Amplification** | Unbounded goroutine (`go func` without `SetLimit`/semaphore), `Promise.all(...map(...))`, or `asyncio.gather` fan-out over network/DB calls; poison-message infinite retries without DLQ / max-retry cap / exponential backoff; recursive webhook or cron overlap spawning cascading executions. | Fan-out/consumer/retry config showing missing concurrency or retry cap (`file:line`) |

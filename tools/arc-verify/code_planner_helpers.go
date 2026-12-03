@@ -62,7 +62,7 @@ func isCodeManifestFile(lowBase string) bool {
 	switch lowBase {
 	case "cargo.toml", "cargo.lock", "go.mod", "go.sum", "package.json", "tsconfig.json",
 		"pyproject.toml", "requirements.txt", "cmakelists.txt", "package.swift", "pom.xml",
-		"build.gradle", "build.gradle.kts":
+		"build.gradle", "build.gradle.kts", "oh-package.json5", "hvigorfile.ts":
 		return true
 	default:
 		return false
@@ -560,6 +560,10 @@ func rankDetectedLanguages(srcCounts, testCounts map[string]int, manifests []str
 			weights["c_cpp"] += 40
 		case "package.swift":
 			weights["swift"] += 40
+		case "build.gradle", "build.gradle.kts":
+			weights["kotlin"] += 40
+		case "oh-package.json5", "hvigorfile.ts":
+			weights["arkts"] += 40
 		}
 	}
 	var langs []string
@@ -614,6 +618,7 @@ func buildToolProbeCache(languages []string) *toolProbeCache {
 			cache.binVersion[bin] = p
 		}
 	}
+	probeExtendedToolBins(cache)
 	// 2. 当仓库涉及 Python 或全量探测时，通过单次 python3 探针检查插件可用性
 	needPython := len(languages) == 0 || slices.Contains(languages, "python")
 	if needPython && cache.binAvailable["python3"] {
@@ -676,7 +681,10 @@ func buildToolProbeCache(languages []string) *toolProbeCache {
 // available 工具与所需工具链是否就绪
 // detail 工具状态说明行
 func probeAdapterAvailability(adapter CodeToolAdapter, cache *toolProbeCache) (bool, string) {
-	// 1. 若探针缓存未初始化则回退基础 PATH 检测
+	// 1. 内置自宿主工具始终就绪；若探针缓存未初始化则回退基础 PATH 检测
+	if isBuiltinSelfHostedTool(adapter.ProbeBin) {
+		return true, "builtin-arc-verify"
+	}
 	if cache == nil {
 		if _, err := exec.LookPath(adapter.ProbeBin); err == nil {
 			return true, adapter.ProbeBin

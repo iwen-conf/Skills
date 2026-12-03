@@ -22,10 +22,10 @@ Skills/
 │   │   ├── harmonyos.md      # ArkTS/ArkUI Stage, API 24 baseline & TS migration
 │   │   ├── apple-native.md   # Swift/SwiftUI (iOS, iPadOS, macOS, visionOS) & HIG
 │   │   └── cnb.md            # CNB (.cnb.yml) pipelines, PR line review & CLI
-│   ├── arc-plan/             # Explore code (arc idx) + vet deps + lean on-demand docs (docs_scaffold.py) + closure & waves
+│   ├── arc-plan/             # Explore code (arc idx) + vet deps + lean docs/TLA+/Quint scaffold + R1-R22 closure & waves
 │   ├── arc-code/             # Implement, repair, refactor/DB migrations (references/refactor-and-db.md) & UI + gate.sh
-│   ├── arc-verify/           # 26-technique code testing + 6D E2E + Flaky/Test-Value discipline (references/) & arc.db receipts
-│   ├── arc-audit/            # Read-only diff, AppSec Disproof Gate (references/appsec-and-review.md), docs check & UI audit
+│   ├── arc-verify/           # 34-technique polyglot P3 verification + TLA+/Quint formal & trace/linearizability + 6D E2E + arc.db receipts
+│   ├── arc-audit/            # 3-mode AI review: pre-code design review, clean-context live Browser/GUI acceptance, security & cost deep audit
 │   ├── check/                # Gate-verified Git, pre-push 3-table ledger (push_summary.py), PR, release & CNB (references/)
 │   └── lazycat/              # Lazycat intake -> boundary -> <=12MB LPK ship (references/manifest-spec.md) & update
 ├── docs/                     # On-demand standard docs (00/01/02/03/07/10) + repo engineering guides
@@ -40,7 +40,7 @@ Skills/
 ```bash
 bash scripts/sync.sh                  # Sync 6 skills to Claude / Codex / Grok / Gemini / Cursor (retains third-party skills)
 bash scripts/sync.sh --prune-extra    # Also archive unlisted/extra skills to ~/.agents/skills-backup-<ts>
-bash scripts/sync.sh --check          # Verify frontmatter, openai.yaml bounds, links, 10 scripts & all host roots
+bash scripts/sync.sh --check          # Verify frontmatter, openai.yaml bounds, links, 12 scripts & all host roots
 python3 skills/arc-plan/scripts/docs_scaffold.py check --repo .   # Validate on-demand docs/ indexes & relative links
 python3 skills/check/scripts/push_summary.py --repo .             # Generate pre-push Added/Deleted/Modified 3-table ledger
 .venv/bin/python -m pytest -q                                     # Run Python skill script & gate regression tests

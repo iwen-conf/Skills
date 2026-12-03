@@ -168,7 +168,7 @@ func advancedCodeTechniques() []CodeTechniqueSpec {
 			Purpose:        "不运行代码检查潜在问题",
 			Category:       CategoryStaticSecurity,
 			Priority:       TierP0,
-			Languages:      []string{"rust", "go", "typescript", "python", "c_cpp"},
+			Languages:      []string{"rust", "go", "typescript", "python", "c_cpp", "kotlin", "swift", "arkts"},
 			TriggerSignals: []string{"always_baseline"},
 			Tools: []CodeToolAdapter{
 				{Language: "rust", ToolName: "clippy", ProbeBin: "cargo", ProbeArgs: []string{"clippy", "--version"}, DefaultCmd: "cargo clippy --workspace --all-targets -- -D warnings", ReportFormat: "sarif", InstallHint: "rustup component add clippy"},
@@ -176,6 +176,9 @@ func advancedCodeTechniques() []CodeTechniqueSpec {
 				{Language: "typescript", ToolName: "tsc", ProbeBin: "npx", ProbeArgs: []string{"--no-install", "tsc", "--version"}, DefaultCmd: "npx tsc --noEmit", ReportFormat: "stdout", InstallHint: "npm i -D typescript"},
 				{Language: "python", ToolName: "ruff", ProbeBin: "ruff", ProbeArgs: []string{"--version"}, DefaultCmd: "ruff check .", ReportFormat: "json", InstallHint: "pip install ruff"},
 				{Language: "c_cpp", ToolName: "clang-tidy", ProbeBin: "clang-tidy", ProbeArgs: []string{"--version"}, DefaultCmd: `files=$(find . -maxdepth 4 -not -path '*/.*' -not -path './build*' \( -name '*.c' -o -name '*.cc' -o -name '*.cpp' \) | head -n 50); [ -n "$files" ] || { echo "no C/C++ files found"; exit 1; }; clang-tidy --quiet $files`, ReportFormat: "stdout", InstallHint: "安装 LLVM clang-tidy"},
+				{Language: "kotlin", ToolName: "detekt / gradle lint", ProbeBin: "detekt", ProbeArgs: []string{"--version"}, DefaultCmd: "detekt", ReportFormat: "sarif", InstallHint: "brew install detekt 或配置 ./gradlew detekt"},
+				{Language: "swift", ToolName: "swift build strict", ProbeBin: "swift", ProbeArgs: []string{"--version"}, DefaultCmd: "swift build -Xswiftc -warnings-as-errors", ReportFormat: "stdout", InstallHint: "安装 Swift 工具链"},
+				{Language: "arkts", ToolName: "codelinter", ProbeBin: "codelinter", ProbeArgs: []string{"--version"}, DefaultCmd: "codelinter .", ReportFormat: "json", InstallHint: "安装 HarmonyOS CodeLinter CLI"},
 			},
 			Metrics: []CodeMetricSpec{
 				{Name: "warnings", Unit: "count", Direction: DirExactZero, Description: "静态检查与类型告警总数"},
@@ -242,12 +245,15 @@ func advancedCodeTechniques() []CodeTechniqueSpec {
 			Purpose:            "数学化验证程序性质",
 			Category:           CategoryFormalModel,
 			Priority:           TierP3,
-			Languages:          []string{"rust", "c_cpp"},
-			TriggerSignals:     []string{"has_formal_harness", "has_unsafe_or_ffi"},
+			Languages:          []string{"rust", "c_cpp", "python", "go", "typescript"},
+			TriggerSignals:     []string{"has_formal_harness", "has_unsafe_or_ffi", "has_critical_core_logic"},
 			RiskPromoteSignals: []string{"has_formal_harness"},
 			Tools: []CodeToolAdapter{
-				{Language: "rust", ToolName: "Kani / Prusti", ProbeBin: "cargo", ProbeArgs: []string{"kani", "--version"}, DefaultCmd: "cargo kani --workspace", RequiresHarness: true, HarnessKey: "kani", HarnessHint: "编写 #[kani::proof] 验证证明入口", ReportFormat: "stdout", InstallHint: "cargo install --locked kani-verifier && cargo kani setup"},
+				{Language: "rust", ToolName: "Kani / Verus / Prusti", ProbeBin: "cargo", ProbeArgs: []string{"kani", "--version"}, DefaultCmd: "cargo kani --workspace", RequiresHarness: true, HarnessKey: "kani", HarnessHint: "编写 #[kani::proof] 验证证明入口", ReportFormat: "stdout", InstallHint: "cargo install --locked kani-verifier && cargo kani setup"},
 				{Language: "c_cpp", ToolName: "CBMC", ProbeBin: "cbmc", ProbeArgs: []string{"--version"}, DefaultCmd: `files=$(grep -rlE '__CPROVER_' . --include='*.c' --include='*.cpp' 2>/dev/null); [ -n "$files" ] || { echo "no CBMC __CPROVER_ harness found"; exit 1; }; cbmc --bounds-check --pointer-check $files`, RequiresHarness: true, HarnessKey: "cbmc", HarnessHint: "编写 __CPROVER_assert 验证函数入口", ReportFormat: "stdout", InstallHint: "安装 CBMC 形式化模型检查器"},
+				{Language: "python", ToolName: "CrossHair (Z3 SMT)", ProbeBin: "crosshair", ProbeArgs: []string{"--version"}, DefaultCmd: "crosshair check .", RequiresHarness: true, HarnessKey: "py_crosshair", HarnessHint: "使用 icontract/deal/PEP-316 post: 契约注释或 CrossHair 符号验证入口", ReportFormat: "stdout", InstallHint: "pip install crosshair-tool"},
+				{Language: "go", ToolName: "Go Bounded Proof / TLA+ Bridge", ProbeBin: "go", ProbeArgs: []string{"version"}, DefaultCmd: "go test -race -run 'Formal|Proof' ./...", RequiresHarness: true, HarnessKey: "go_formal", HarnessHint: "编写 Test*Formal* / Test*Proof* 穷举状态验证或配套 .qnt/.tla 模型", ReportFormat: "stdout", InstallHint: "Go 原生测试 + arc verify formal"},
+				{Language: "typescript", ToolName: "TS Exhaustive Formal Proof", ProbeBin: "npx", ProbeArgs: []string{"--no-install", "vitest", "--version"}, DefaultCmd: "npx vitest run -t formal", RequiresHarness: true, HarnessKey: "ts_formal", HarnessHint: "编写带穷举不变量断言的 formal 校验用例或配套 .qnt/.tla 规格", ReportFormat: "json", InstallHint: "npm i -D vitest fast-check"},
 			},
 			Metrics: []CodeMetricSpec{
 				{Name: "proofs_verified", Unit: "count", Direction: DirHigherIsBetter, Description: "数学证明成立的 proof harness 数"},

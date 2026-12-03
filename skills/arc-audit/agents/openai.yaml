@@ -1,4 +1,4 @@
 interface:
   display_name: "Arc Audit"
-  short_description: "Read-only diff, architecture, UI anti-slop, and AppSec audit."
+  short_description: "Design review, live Browser/GUI acceptance, security & cost."
   default_prompt: "Use $arc-audit following AGENTS.md and ../_shared/contract.md."

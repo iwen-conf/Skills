@@ -28,7 +28,9 @@ const usage = "arc %s — unified Arc CLI with local state database\n\n" +
 	"  arc idx doctor [flags]          Diagnose index health\n" +
 	"  arc idx daemon <action> [flags] Manage code indexer\n" +
 	"  arc index flush [--repo DIR]    Acknowledge outbox only after healthy index\n" +
-	"  arc verify code <catalog|plan|run|explain|gate|snapshot> [flags]  26-technique code-level verification\n" +
+	"  arc verify code <catalog|plan|run|explain|gate|snapshot> [flags]  34-technique polyglot code verification\n" +
+	"  arc verify formal <check|derive|validate-trace|linearizability>   TLA+/Quint formal & trace conformance\n" +
+	"  arc verify audit-tests [--repo DIR]  Anti-slop zero-assertion & fake-green test gate\n" +
 	"  arc verify scan-surface [flags] Inventory all HTTP/RPC/CLI/UI/MQ/SQL surfaces\n" +
 	"  arc verify scan-world <entity>  Extract coupled world_flags from SQL/ORM/topics\n" +
 	"  arc verify lint-story <file>    Validate storyline DAG, anti-softlock & write_scope\n" +
@@ -332,6 +334,12 @@ func shouldLockVerifyCommand(args []string) bool {
 		if len(args) >= 2 && args[1] == "run" {
 			return false
 		}
+	case "formal":
+		if len(args) >= 2 && (args[1] == "check" || args[1] == "derive" || args[1] == "linearizability") {
+			return false
+		}
+	case "audit-tests":
+		return false
 	}
 	return true
 }
@@ -343,8 +351,8 @@ func withVerifyDatabase(args []string, database string) []string {
 		return args
 	}
 	switch args[0] {
-	case "help", "--help", "-h", "version", "scan-surface", "scan-world", "lint-story", "plan-shards":
-		if args[0] == "help" || args[0] == "--help" || args[0] == "-h" || args[0] == "version" {
+	case "help", "--help", "-h", "version", "scan-surface", "scan-world", "lint-story", "plan-shards", "audit-tests":
+		if args[0] == "help" || args[0] == "--help" || args[0] == "-h" || args[0] == "version" || args[0] == "audit-tests" {
 			return args
 		}
 	}
@@ -353,13 +361,14 @@ func withVerifyDatabase(args []string, database string) []string {
 			return args
 		}
 	}
-	isNested := args[0] == "code" || args[0] == "checkpoint" || args[0] == "contract" || args[0] == "campaign" || args[0] == "discover"
+	isNested := args[0] == "code" || args[0] == "formal" || args[0] == "checkpoint" || args[0] == "contract" || args[0] == "campaign" || args[0] == "discover"
 	if isNested && (len(args) == 1 || strings.HasPrefix(args[1], "-")) {
 		return args
 	}
 	at := 1
 	if len(args) > 1 && (isNested || (args[0] == "risk" && args[1] == "refute")) {
-		if args[0] == "code" && args[1] == "catalog" {
+		if (args[0] == "code" && args[1] == "catalog") ||
+			(args[0] == "formal" && (args[1] == "derive" || args[1] == "linearizability" || args[1] == "help")) {
 			return args
 		}
 		at = 2

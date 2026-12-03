@@ -73,15 +73,20 @@ Test runners emit one single-line JSON prefixed with `[ARC_STEP_EVIDENCE]` per s
 
 ---
 
-## 4. Code-Level Testing Pipeline (`arc verify code`)
+## 4. Code-Level (34 Techniques) & Formal Verification Pipelines
 
 ```bash
-arc verify code catalog  [--lang rust|go|typescript|python|c_cpp] [--tier P0|P1|P2|P3] [--format ai-md]
-arc verify code plan     --repo . [--max-tier P1] [--save] [--out code-plan.yaml] [--format ai-md]
-arc verify code run      --repo . [--plan code-plan.yaml] [--technique unit,coverage,mutation] [--format ai-md]
+arc verify code catalog  [--lang rust|go|typescript|python|c_cpp|kotlin|swift|arkts|multi] [--tier P0|P1|P2|P3] [--format ai-md]
+arc verify code plan     --repo . [--max-tier P3] [--strict=true] [--save] [--out code-plan.yaml] [--format ai-md]
+arc verify code run      --repo . [--jobs 4] [--plan code-plan.yaml] [--technique unit,coverage,mutation] [--format ai-md]
 arc verify code explain  --plan <plan_id> [--run <run_id>] [--format ai-md]
-arc verify code gate     --plan <plan_id> [--min-tier P1] [--require-overlooked] [--format ai-md]
+arc verify code gate     --plan <plan_id> [--min-tier P3] [--require-overlooked=true] [--format ai-md]
 arc verify code snapshot --plan <plan_id> --out <empty_dir>
+arc verify audit-tests   --repo . [--format ai-md]                               # Built-in anti-slop zero-assertion gate
+arc verify formal check           --repo . [--spec FILE] [--tool auto|tlc|apalache|quint|closure] [--format ai-md]
+arc verify formal derive          --spec <spec> [--out-story FILE] [--out-test FILE] [--lang go|rust|typescript|python]
+arc verify formal validate-trace  --spec <spec|itf> [--story <id> | --trace-file <jsonl>] [--format ai-md]
+arc verify formal linearizability --history <ops.json> [--model register|kv|cas-ledger|lock] [--format ai-md]
 ```
 
 ### Custom Code Plan & `[ARC_CODE_METRIC]` Protocol

@@ -358,3 +358,61 @@ func tryEmitCodeTaskProofWithObligation(ledger *StoryLedger, graphID, taskID, ob
 		ReceiptSHA256:   receiptSHA256,
 	}, "", "  ")), true
 }
+
+// tryEmitFormalTaskProof 校验 formal_verify_runs 最新形式化模型检查收据并导出修订绑定证明
+// 请求体
+// ledger 验证账本实例指针
+// graphID 图或形式化目标标识（如 formal）
+// taskID 任务完整标识
+// obligationOverride 显式传入的义务标识
+// 响应体
+// exitCode 进程退出状态码
+// handled 是否已由形式化账本接管处理
+func tryEmitFormalTaskProof(ledger *StoryLedger, graphID, taskID, obligationOverride string) (exitCode int, handled bool) {
+	// 1. 仅在 graphID 为 formal 时接管并读取最新形式化验证收据
+	if strings.ToLower(strings.TrimSpace(graphID)) != "formal" {
+		return 0, false
+	}
+	obligationID := strings.TrimSpace(obligationOverride)
+	if obligationID == "" {
+		obligationID = nonEmpty(strings.TrimPrefix(taskID, graphID+"/"), "all")
+	}
+	rec, err := ledger.LatestFormalRun("")
+	if err != nil || rec == nil {
+		return emitStoryProofRejection(graphID, taskID, obligationID, "", "", "no formal verification run recorded in ledger", nil), true
+	}
+	if Verdict(rec.Verdict) != VerdictPass {
+		return emitStoryProofRejection(graphID, taskID, obligationID, "", rec.RunID, "latest formal verification verdict is "+rec.Verdict, nil), true
+	}
+	targetRoot := canonicalRepoRoot(nonEmpty(rec.RepoRoot, "."))
+	okRev, curHead, curTree := isRevisionCurrent(targetRoot, ledger.path, rec.SourceCommit, rec.SourceTreeSHA256)
+	ctxInfo := &taskProofContextInfo{
+		Graph:        graphID,
+		Environment:  rec.Engine,
+		Target:       rec.SpecPath,
+		SourceCommit: curHead,
+		SourceSHA256: curTree,
+		ConfigSHA256: rec.SpecSHA256,
+		GraphSHA256:  rec.SpecSHA256,
+		SourceRoot:   targetRoot,
+		ConfigPath:   rec.SpecPath,
+	}
+	if !okRev {
+		return emitStoryProofRejection(graphID, taskID, obligationID, "STALE", rec.RunID, "source commit or worktree changed since formal verification receipt", ctxInfo), true
+	}
+	return emitRawJSON(json.MarshalIndent(taskProofResponse{
+		Version:         1,
+		Graph:           graphID,
+		Task:            taskID,
+		ObligationID:    obligationID,
+		Run:             rec.RunID,
+		Round:           rec.Kind,
+		Verdict:         string(VerdictPass),
+		ProofScope:      "linked_task_evidence",
+		InputsUnchanged: true,
+		EvidenceStatus:  string(VerdictPass),
+		Context:         ctxInfo,
+		RAWSHA256:       []string{rec.ReceiptSHA256},
+		ReceiptSHA256:   rec.ReceiptSHA256,
+	}, "", "  ")), true
+}

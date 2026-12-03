@@ -9,11 +9,11 @@ import (
 	"testing"
 )
 
-// TestCodeCatalogCoversAll26TechniquesAnd8CoverageMetrics 验证26项代码测试技术与8项覆盖率指标的七维完整规格
-func TestCodeCatalogCoversAll26TechniquesAnd8CoverageMetrics(t *testing.T) {
+// TestCodeCatalogCoversAll34TechniquesAnd8CoverageMetrics 验证34项代码测试技术与8项覆盖率指标的七维完整规格
+func TestCodeCatalogCoversAll34TechniquesAnd8CoverageMetrics(t *testing.T) {
 	specs := allCodeTechniques()
-	if len(specs) != 26 {
-		t.Fatalf("expected exactly 26 code testing techniques, got %d", len(specs))
+	if len(specs) != 34 {
+		t.Fatalf("expected exactly 34 code testing techniques, got %d", len(specs))
 	}
 
 	seenIdx := map[int]bool{}
@@ -22,7 +22,7 @@ func TestCodeCatalogCoversAll26TechniquesAnd8CoverageMetrics(t *testing.T) {
 	overlooked := map[string]bool{}
 
 	for _, spec := range specs {
-		if spec.Index < 1 || spec.Index > 26 || seenIdx[spec.Index] {
+		if spec.Index < 1 || spec.Index > 34 || seenIdx[spec.Index] {
 			t.Fatalf("invalid or duplicate technique index %d (%s)", spec.Index, spec.ID)
 		}
 		seenIdx[spec.Index] = true
@@ -64,7 +64,7 @@ func TestCodeCatalogCoversAll26TechniquesAnd8CoverageMetrics(t *testing.T) {
 		}
 	}
 
-	if tierCounts[TierP0] != 6 || tierCounts[TierP1] != 8 || tierCounts[TierP2] != 7 || tierCounts[TierP3] != 5 {
+	if tierCounts[TierP0] != 7 || tierCounts[TierP1] != 11 || tierCounts[TierP2] != 11 || tierCounts[TierP3] != 5 {
 		t.Fatalf("unexpected priority distribution P0..P3: %+v", tierCounts)
 	}
 	for _, want := range []string{"mutation", "property", "fuzz"} {

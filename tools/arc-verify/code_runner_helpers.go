@@ -6,8 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
+	"time"
 )
 
 // newCodeRunID 生成带 CV- 前缀的加密随机代码测试运行批次ID
@@ -128,13 +131,32 @@ func hydrateAdHocTechnique(spec CodeTechniqueSpec, plan *CodeVerifyPlan, cache *
 // ready 命令所需二进制与子命令是否就绪
 // reason 未就绪原因说明
 func verifyLiveCommandReady(cmdStr string, tech PlannedTechnique, cache *toolProbeCache) (bool, string) {
-	// 1. 提取剥离环境变量前缀后的可执行程序名与紧邻参数
+	// 1. 内置自宿主引擎始终就绪；多语言复合计划逐一核查每个子目标
+	if isBuiltinSelfHostedTool(tech.ToolName) {
+		return true, ""
+	}
+	if len(tech.Targets) > 0 {
+		for _, target := range tech.Targets {
+			if !target.ToolAvailable {
+				return false, nonEmpty(target.MissingPrerequisite, "["+target.Language+"] missing tool: "+target.ToolName)
+			}
+			subTech := tech
+			subTech.Language = target.Language
+			subTech.ToolName = target.ToolName
+			subTech.Targets = nil
+			if ok, reason := verifyLiveCommandReady(target.Command, subTech, cache); !ok {
+				return false, "[" + target.Language + "] " + reason
+			}
+		}
+		return true, ""
+	}
+	// 2. 提取剥离环境变量前缀后的可执行程序名与紧邻参数
 	prog, subArgs := extractCommandExecutable(cmdStr)
 	if prog == "" {
 		return false, "empty command"
 	}
-	// 2. 若命令以复合 Shell 关键字或 test 方括号起始，则直接探测所属目录适配器的底层二进制
-	if prog == "sh" || prog == "bash" || prog == "for" || prog == "if" || prog == "[" {
+	// 3. 若命令以复合 Shell 关键字、子壳括号或 test 方括号起始，则直接探测所属目录适配器的底层二进制
+	if prog == "sh" || prog == "bash" || prog == "for" || prog == "if" || prog == "[" || strings.HasPrefix(prog, "(") {
 		if spec, ok := findCodeTechnique(tech.TechniqueID); ok {
 			if adapter, okA := selectToolAdapter(spec, tech.Language); okA {
 				return probeAdapterAvailability(adapter, cache)
@@ -202,7 +224,8 @@ func isTestExecutionTechnique(techID string) bool {
 	case "unit", "integration", "regression", "doctest",
 		"property", "snapshot", "differential", "metamorphic",
 		"boundary", "parameterized", "combinatorial",
-		"concurrency", "stress", "soak", "model_based", "compatibility":
+		"concurrency", "stress", "soak", "model_based", "compatibility",
+		"deterministic_simulation", "fault_injection", "trace_linearizability":
 		return true
 	default:
 		return false
@@ -275,4 +298,127 @@ func computeCodeResultSHA256(rec CodeResultRecord) string {
 	rec.ReceiptSHA256 = ""
 	raw, _ := json.Marshal(rec)
 	return sha256Hex(raw)
+}
+
+// isParallelSafeTechnique 判断单项测试技术是否可安全在只读/隔离协程池中并发执行
+// 请求体
+// techID 测试技术标识
+// 响应体
+// safe 可并发执行返回true（重负载压测/变异/基准/覆盖率插桩返回false避免构建锁与CPU竞争）
+func isParallelSafeTechnique(techID string) bool {
+	// 1. 仅对无工作区写锁竞争且对CPU波动不敏感的静态/安全/形式化/审计检查开启并发
+	switch techID {
+	case "static_analysis", "sast", "dependency_audit", "test_quality_gate",
+		"protocol_model_check", "sql_migration_safety", "contract_api_explore", "doctest":
+		return true
+	default:
+		return false
+	}
+}
+
+// absRootFrom 规整化传入仓库根目录路径供内置自宿主引擎复用
+// 请求体
+// repoRoot 仓库根目录路径
+// 响应体
+// abs 规范化后的绝对路径
+func absRootFrom(repoRoot string) string {
+	// 1. 复用 canonicalRepoRoot 确保与账本路径一致
+	return canonicalRepoRoot(repoRoot)
+}
+
+// tryExecuteBuiltInTechnique 对内置自宿主技术（反假绿审计、形式化模型检查）执行进程内直连运行并落盘收据
+// 请求体
+// rec 已预填修订信息的收据骨架
+// tech 当前计划技术条目
+// repoRoot 规范化仓库根目录
+// artDir 产物目录路径
+// timeoutSec 单项超时秒数
+// 响应体
+// handled 是否已由内置引擎接管完成
+// out 填充完整指标与双SHA256签名的最终收据
+func tryExecuteBuiltInTechnique(rec CodeResultRecord, tech PlannedTechnique, repoRoot, artDir string, timeoutSec int) (bool, CodeResultRecord) {
+	// 1. 内置 #34 反假绿与测试含金量审计门禁（仅当命令保持默认内置工具名时接管）
+	if tech.TechniqueID == "test_quality_gate" && tech.ToolName == "arc-test-quality-audit" {
+		t0 := time.Now()
+		rep, err := auditRepoTestQuality(repoRoot)
+		rec.DurationMS = time.Since(t0).Milliseconds()
+		if err != nil {
+			rec.Verdict = string(VerdictBlocked)
+			rec.ExitCode = 1
+			rec.MissingPrerequisite = "audit-tests error: " + err.Error()
+			rec.ReceiptSHA256 = computeCodeResultSHA256(rec)
+			return true, rec
+		}
+		rawJSON, _ := json.MarshalIndent(rep, "", "  ")
+		rec.RawOutput = truncateCodeOutput(string(rawJSON), 64<<10)
+		rec.Metrics = CodeMetricPayload{
+			TestsPassed:    rep.ValidTests,
+			TestsFailed:    rep.WeakTestsCount,
+			WeakTestsCount: rep.WeakTestsCount,
+		}
+		rec.Verdict = rep.Verdict
+		if Verdict(rep.Verdict) == VerdictBlocked {
+			rec.ExitCode = 1
+			rec.MissingPrerequisite = "zero test files found in target repository"
+		} else if Verdict(rep.Verdict) == VerdictFail {
+			rec.ExitCode = 1
+			rec.FailureReason = fmt.Sprintf("detected %d weak/fake test defect(s) (empty assertion, tautology, or .only leak)", rep.WeakTestsCount)
+		}
+		_ = os.WriteFile(filepath.Join(artDir, "test-quality.json"), append(rawJSON, '\n'), 0o644)
+		_ = os.WriteFile(filepath.Join(artDir, "output.log"), append(rawJSON, '\n'), 0o644)
+		if mJSON, mErr := json.MarshalIndent(rec.Metrics, "", "  "); mErr == nil {
+			_ = os.WriteFile(filepath.Join(artDir, "metrics.json"), append(mJSON, '\n'), 0o644)
+		}
+		rec.ArtifactSHA256 = hashPath(artDir)
+		rec.ReceiptSHA256 = computeCodeResultSHA256(rec)
+		return true, rec
+	}
+
+	// 2. 内置 #27 协议与TLA+/Quint/Closure 形式化模型检查引擎
+	if tech.TechniqueID == "protocol_model_check" && tech.ToolName == "arc-formal-check" {
+		t0 := time.Now()
+		rep, err := runFormalCheck(FormalCheckOptions{
+			RepoRoot:    repoRoot,
+			Tool:        "auto",
+			ArtifactDir: artDir,
+			TimeoutSec:  timeoutSec,
+		})
+		rec.DurationMS = time.Since(t0).Milliseconds()
+		if err != nil {
+			rec.Verdict = string(VerdictBlocked)
+			rec.ExitCode = 1
+			rec.MissingPrerequisite = "formal check error: " + err.Error()
+			rec.ReceiptSHA256 = computeCodeResultSHA256(rec)
+			return true, rec
+		}
+		rawJSON, _ := json.MarshalIndent(rep, "", "  ")
+		rec.RawOutput = truncateCodeOutput(string(rawJSON), 64<<10)
+		rec.Metrics = CodeMetricPayload{
+			ProofsVerified: rep.ProofsVerified,
+			ProofsFailed:   rep.ProofsFailed,
+		}
+		rec.Verdict = rep.Verdict
+		if Verdict(rep.Verdict) == VerdictFail {
+			rec.ExitCode = 1
+			rec.FailureReason = fmt.Sprintf("%d formal spec(s) failed model checking", rep.ProofsFailed)
+		} else if Verdict(rep.Verdict) == VerdictBlocked {
+			rec.ExitCode = 1
+			var reasons []string
+			for _, item := range rep.Results {
+				if item.MissingPrerequisite != "" {
+					reasons = append(reasons, item.MissingPrerequisite)
+				}
+			}
+			rec.MissingPrerequisite = nonEmpty(strings.Join(reasons, "; "), "formal tool or spec missing")
+		}
+		_ = os.WriteFile(filepath.Join(artDir, "formal-report.json"), append(rawJSON, '\n'), 0o644)
+		_ = os.WriteFile(filepath.Join(artDir, "output.log"), append(rawJSON, '\n'), 0o644)
+		if mJSON, mErr := json.MarshalIndent(rec.Metrics, "", "  "); mErr == nil {
+			_ = os.WriteFile(filepath.Join(artDir, "metrics.json"), append(mJSON, '\n'), 0o644)
+		}
+		rec.ArtifactSHA256 = hashPath(artDir)
+		rec.ReceiptSHA256 = computeCodeResultSHA256(rec)
+		return true, rec
+	}
+	return false, rec
 }

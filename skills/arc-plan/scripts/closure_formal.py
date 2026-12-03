@@ -1,0 +1,860 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Formal extensions for check_closure.py (Python stdlib only).
+
+Provides:
+1. Zero-dependency YAML subset loader fallback when PyYAML is unavailable.
+2. Safe AST expression evaluator for guards, arithmetic invariants, and variable effects.
+3. R22 Tarjan SCC livelock & weak-fairness liveness verification.
+4. Exporters to TLA+ (.tla + .cfg), Quint (.qnt), and arc-verify 6D Storyline (.story.yaml).
+"""
+
+from __future__ import annotations
+
+import ast
+import collections
+import re
+from typing import Any
+
+
+# ----------------------------------------------------------------- Zero-dep YAML Fallback
+def _strip_comment(line: str) -> str:
+    in_single = False
+    in_double = False
+    escaped = False
+    for idx, ch in enumerate(line):
+        if escaped:
+            escaped = False
+            continue
+        if ch == "\\" and in_double:
+            escaped = True
+            continue
+        if ch == "'" and not in_double:
+            in_single = not in_single
+        elif ch == '"' and not in_single:
+            in_double = not in_double
+        elif ch == "#" and not in_single and not in_double:
+            if idx == 0 or line[idx - 1].isspace():
+                return line[:idx]
+    return line
+
+
+def _split_top_level(text: str, sep: str = ",") -> list[str]:
+    parts: list[str] = []
+    cur: list[str] = []
+    depth = 0
+    in_s = False
+    in_d = False
+    esc = False
+    for ch in text:
+        if esc:
+            cur.append(ch)
+            esc = False
+            continue
+        if ch == "\\" and in_d:
+            cur.append(ch)
+            esc = True
+            continue
+        if ch == "'" and not in_d:
+            in_s = not in_s
+            cur.append(ch)
+            continue
+        if ch == '"' and not in_s:
+            in_d = not in_d
+            cur.append(ch)
+            continue
+        if not in_s and not in_d:
+            if ch in "[{":
+                depth += 1
+            elif ch in "]}":
+                depth -= 1
+            elif ch == sep and depth == 0:
+                parts.append("".join(cur).strip())
+                cur = []
+                continue
+        cur.append(ch)
+    tail = "".join(cur).strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+
+def _find_colon(text: str) -> int:
+    in_s = False
+    in_d = False
+    depth = 0
+    esc = False
+    for i, ch in enumerate(text):
+        if esc:
+            esc = False
+            continue
+        if ch == "\\" and in_d:
+            esc = True
+            continue
+        if ch == "'" and not in_d:
+            in_s = not in_s
+        elif ch == '"' and not in_s:
+            in_d = not in_d
+        elif not in_s and not in_d:
+            if ch in "[{":
+                depth += 1
+            elif ch in "]}":
+                depth -= 1
+            elif ch == ":" and depth == 0:
+                if i + 1 == len(text) or text[i + 1].isspace():
+                    return i
+    return -1
+
+
+def _parse_scalar(raw: str) -> Any:
+    s = raw.strip()
+    if s == "" or s in ("null", "Null", "NULL", "~"):
+        return None
+    if s in ("true", "True", "TRUE"):
+        return True
+    if s in ("false", "False", "FALSE"):
+        return False
+    if (s.startswith('"') and s.endswith('"')) or (
+        s.startswith("'") and s.endswith("'")
+    ):
+        inner = s[1:-1]
+        if s.startswith('"'):
+            inner = inner.replace('\\"', '"').replace("\\n", "\n").replace("\\\\", "\\")
+        return inner
+    if s.startswith("[") and s.endswith("]"):
+        body = s[1:-1].strip()
+        if not body:
+            return []
+        return [_parse_scalar(p) for p in _split_top_level(body)]
+    if s.startswith("{") and s.endswith("}"):
+        body = s[1:-1].strip()
+        if not body:
+            return {}
+        out: dict[str, Any] = {}
+        for part in _split_top_level(body):
+            ci = _find_colon(part)
+            if ci < 0:
+                raise ValueError(f"invalid inline mapping item: {part!r}")
+            k = str(_parse_scalar(part[:ci]))
+            v = _parse_scalar(part[ci + 1 :])
+            out[k] = v
+        return out
+    if re.fullmatch(r"-?\d+", s):
+        return int(s)
+    if re.fullmatch(r"-?\d+\.\d+", s):
+        return float(s)
+    return s
+
+
+def load_yaml_fallback(text: str) -> Any:
+    """Parse standard closure YAML subset using Python stdlib only."""
+    lines: list[tuple[int, str]] = []
+    for raw in text.splitlines():
+        cleaned = _strip_comment(raw).rstrip()
+        if not cleaned.strip():
+            continue
+        indent = len(cleaned) - len(cleaned.lstrip(" "))
+        lines.append((indent, cleaned.lstrip(" ")))
+    if not lines:
+        return {}
+
+    def parse_block(idx: int, min_indent: int) -> tuple[Any, int]:
+        if idx >= len(lines):
+            return None, idx
+        cur_indent, content = lines[idx]
+        if cur_indent < min_indent:
+            return None, idx
+        if content == "-" or content.startswith("- "):
+            return parse_seq(idx, cur_indent)
+        return parse_map(idx, cur_indent)
+
+    def parse_seq(idx: int, seq_indent: int) -> tuple[list[Any], int]:
+        out: list[Any] = []
+        while idx < len(lines):
+            ind, content = lines[idx]
+            if ind < seq_indent or not (content == "-" or content.startswith("- ")):
+                break
+            if ind > seq_indent:
+                break
+            rest = content[1:].strip()
+            idx += 1
+            if not rest:
+                val, idx = parse_block(idx, seq_indent + 1)
+                out.append(val)
+                continue
+            ci = _find_colon(rest)
+            if ci > 0 and not (
+                rest.startswith("{")
+                or rest.startswith("[")
+                or rest.startswith('"')
+                or rest.startswith("'")
+            ):
+                item: dict[str, Any] = {}
+                k = str(_parse_scalar(rest[:ci]))
+                v_raw = rest[ci + 1 :].strip()
+                if v_raw:
+                    item[k] = _parse_scalar(v_raw)
+                else:
+                    item[k], idx = parse_block(idx, seq_indent + 2)
+                if idx < len(lines) and lines[idx][0] > seq_indent:
+                    extra, idx = parse_map(idx, lines[idx][0])
+                    if isinstance(extra, dict):
+                        item.update(extra)
+                out.append(item)
+            else:
+                out.append(_parse_scalar(rest))
+        return out, idx
+
+    def parse_map(idx: int, map_indent: int) -> tuple[dict[str, Any], int]:
+        out: dict[str, Any] = {}
+        while idx < len(lines):
+            ind, content = lines[idx]
+            if ind < map_indent or ind > map_indent:
+                break
+            if content == "-" or content.startswith("- "):
+                break
+            ci = _find_colon(content)
+            if ci < 0:
+                raise ValueError(f"invalid YAML mapping line: {content!r}")
+            k = str(_parse_scalar(content[:ci]))
+            v_raw = content[ci + 1 :].strip()
+            idx += 1
+            if v_raw:
+                out[k] = _parse_scalar(v_raw)
+            else:
+                if idx < len(lines) and lines[idx][0] > map_indent:
+                    val, idx = parse_block(idx, lines[idx][0])
+                    out[k] = val
+                elif (
+                    idx < len(lines)
+                    and lines[idx][0] == map_indent
+                    and (lines[idx][1] == "-" or lines[idx][1].startswith("- "))
+                ):
+                    val, idx = parse_seq(idx, map_indent)
+                    out[k] = val
+                else:
+                    out[k] = None
+        return out, idx
+
+    root, _ = parse_block(0, 0)
+    return root
+
+
+# ----------------------------------------------------------------- Safe AST Evaluator
+_ALLOWED_NODES = (
+    ast.Expression,
+    ast.BoolOp,
+    ast.And,
+    ast.Or,
+    ast.BinOp,
+    ast.Add,
+    ast.Sub,
+    ast.Mult,
+    ast.FloorDiv,
+    ast.Mod,
+    ast.UnaryOp,
+    ast.Not,
+    ast.USub,
+    ast.UAdd,
+    ast.Compare,
+    ast.Eq,
+    ast.NotEq,
+    ast.Lt,
+    ast.LtE,
+    ast.Gt,
+    ast.GtE,
+    ast.In,
+    ast.NotIn,
+    ast.Constant,
+    ast.Name,
+    ast.Load,
+    ast.List,
+    ast.Tuple,
+    ast.Set,
+)
+
+
+def parse_safe_expr(expr: str) -> ast.Expression | None:
+    """Parse a side-effect-free guard/invariant/effect expression via AST whitelist."""
+    raw = (expr or "").strip()
+    if not raw:
+        return None
+    normalized = (
+        raw.replace("&&", " and ")
+        .replace("||", " or ")
+        .replace("true", "True")
+        .replace("false", "False")
+        .replace("null", "None")
+    )
+    try:
+        tree = ast.parse(normalized, mode="eval")
+    except SyntaxError:
+        return None
+    for node in ast.walk(tree):
+        if not isinstance(node, _ALLOWED_NODES):
+            return None
+    return tree
+
+
+def expr_identifiers(tree: ast.Expression) -> set[str]:
+    return {
+        node.id
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Name) and node.id not in ("True", "False", "None")
+    }
+
+
+def eval_safe_tree(tree: ast.Expression, env: dict[str, Any]) -> Any:
+    def _ev(node: ast.AST) -> Any:
+        if isinstance(node, ast.Expression):
+            return _ev(node.body)
+        if isinstance(node, ast.Constant):
+            return node.value
+        if isinstance(node, ast.Name):
+            if node.id == "True":
+                return True
+            if node.id == "False":
+                return False
+            if node.id == "None":
+                return None
+            if node.id in env:
+                return env[node.id]
+            return node.id
+        if isinstance(node, ast.List):
+            return [_ev(x) for x in node.elts]
+        if isinstance(node, ast.Tuple):
+            return tuple(_ev(x) for x in node.elts)
+        if isinstance(node, ast.Set):
+            return {_ev(x) for x in node.elts}
+        if isinstance(node, ast.UnaryOp):
+            val = _ev(node.operand)
+            if isinstance(node.op, ast.Not):
+                return not bool(val)
+            if isinstance(node.op, ast.USub):
+                return -val
+            if isinstance(node.op, ast.UAdd):
+                return +val
+        if isinstance(node, ast.BoolOp):
+            if isinstance(node.op, ast.And):
+                for v in node.values:
+                    if not bool(_ev(v)):
+                        return False
+                return True
+            for v in node.values:
+                if bool(_ev(v)):
+                    return True
+            return False
+        if isinstance(node, ast.BinOp):
+            left = _ev(node.left)
+            right = _ev(node.right)
+            if isinstance(node.op, ast.Add):
+                return left + right
+            if isinstance(node.op, ast.Sub):
+                return left - right
+            if isinstance(node.op, ast.Mult):
+                return left * right
+            if isinstance(node.op, ast.FloorDiv):
+                return left // right
+            if isinstance(node.op, ast.Mod):
+                return left % right
+        if isinstance(node, ast.Compare):
+            left = _ev(node.left)
+            for op, comp in zip(node.ops, node.comparators):
+                right = _ev(comp)
+                if isinstance(op, ast.Eq):
+                    ok = left == right
+                elif isinstance(op, ast.NotEq):
+                    ok = left != right
+                elif isinstance(op, ast.Lt):
+                    ok = left < right
+                elif isinstance(op, ast.LtE):
+                    ok = left <= right
+                elif isinstance(op, ast.Gt):
+                    ok = left > right
+                elif isinstance(op, ast.GtE):
+                    ok = left >= right
+                elif isinstance(op, ast.In):
+                    ok = left in right
+                elif isinstance(op, ast.NotIn):
+                    ok = left not in right
+                else:
+                    ok = False
+                if not ok:
+                    return False
+                left = right
+            return True
+        raise ValueError(f"unsupported AST node {type(node).__name__}")
+
+    return _ev(tree)
+
+
+def eval_guard(
+    guard_str: str, env: dict[str, Any], known_symbols: set[str]
+) -> bool | None:
+    """Return True/False if guard references known model symbols; else None (prose guard)."""
+    tree = parse_safe_expr(guard_str)
+    if tree is None:
+        return None
+    ids = expr_identifiers(tree)
+    if not ids or not (ids & known_symbols):
+        return None
+    try:
+        return bool(eval_safe_tree(tree, env))
+    except Exception:
+        return None
+
+
+def apply_var_effects(
+    vtuple: tuple[Any, ...],
+    var_names: list[str],
+    var_specs: dict[str, dict[str, Any]],
+    effects: dict[str, Any],
+    env: dict[str, Any],
+    who: str,
+    record_fn: Any,
+) -> tuple[Any, ...] | None:
+    """Apply variable updates and enforce declared min/max bounds."""
+    if not effects or not var_names:
+        return vtuple
+    vlist = list(vtuple)
+    vidx = {n: i for i, n in enumerate(var_names)}
+    local_env = dict(env)
+    for k, expr in effects.items():
+        if k not in vidx:
+            continue
+        if isinstance(expr, (int, bool, float)):
+            new_val: Any = expr
+        else:
+            raw = str(expr).strip()
+            if re.fullmatch(r"[+-]\d+", raw) and isinstance(
+                vlist[vidx[k]], (int, float)
+            ):
+                new_val = vlist[vidx[k]] + int(raw)
+            else:
+                tree = parse_safe_expr(raw)
+                if tree is None:
+                    new_val = raw
+                else:
+                    new_val = eval_safe_tree(tree, local_env)
+        spec = var_specs.get(k, {})
+        if isinstance(new_val, (int, float)) and not isinstance(new_val, bool):
+            vmin = spec.get("min")
+            vmax = spec.get("max")
+            if vmin is not None and new_val < vmin:
+                record_fn(
+                    ("R14", f"var:{k}:min"),
+                    "R14",
+                    "ERROR",
+                    k,
+                    f"变量「{k}」经 {who} 更新后变为 {new_val}，越过下界 min={vmin}",
+                )
+                return None
+            if vmax is not None and new_val > vmax:
+                record_fn(
+                    ("R14", f"var:{k}:max"),
+                    "R14",
+                    "ERROR",
+                    k,
+                    f"变量「{k}」经 {who} 更新后变为 {new_val}，越过上界 max={vmax}",
+                )
+                return None
+        vlist[vidx[k]] = new_val
+        local_env[k] = new_val
+    return tuple(vlist)
+
+
+# ----------------------------------------------------------------- R22 Livelock & Liveness
+def check_liveness_and_sccs(
+    visited: dict[Any, Any],
+    edges: dict[Any, set[Any]],
+    complete_fn: Any,
+    liveness_rules: list[Any],
+    holds_fn: Any,
+    record_fn: Any,
+    add_fn: Any,
+    truncated: bool,
+) -> dict[str, int]:
+    """Detect non-terminal cyclic SCC traps (livelock) and verify leads_to liveness rules."""
+    if truncated:
+        if liveness_rules:
+            add_fn(
+                "R22",
+                "WARN",
+                "liveness",
+                "状态空间截断，R22 强活性与活锁检查未完整执行",
+            )
+        return {"livelock_sccs": 0, "liveness_violations": 0}
+
+    non_term = [g for g in visited if not complete_fn(g)]
+    non_term_set = set(non_term)
+    index: dict[Any, int] = {}
+    low: dict[Any, int] = {}
+    on_stack: set[Any] = set()
+    stack: list[Any] = []
+    sccs: list[list[Any]] = []
+    counter = [0]
+
+    # Iterative Tarjan to avoid Python recursion depth issues on large graphs.
+    for start in non_term:
+        if start in index:
+            continue
+        call_stack: list[tuple[Any, list[Any], int]] = [
+            (start, [w for w in edges.get(start, ()) if w in non_term_set], 0)
+        ]
+        index[start] = low[start] = counter[0]
+        counter[0] += 1
+        stack.append(start)
+        on_stack.add(start)
+        while call_stack:
+            v, nbrs, pos = call_stack[-1]
+            if pos < len(nbrs):
+                call_stack[-1] = (v, nbrs, pos + 1)
+                w = nbrs[pos]
+                if w not in index:
+                    index[w] = low[w] = counter[0]
+                    counter[0] += 1
+                    stack.append(w)
+                    on_stack.add(w)
+                    call_stack.append(
+                        (w, [u for u in edges.get(w, ()) if u in non_term_set], 0)
+                    )
+                elif w in on_stack:
+                    low[v] = min(low[v], index[w])
+            else:
+                call_stack.pop()
+                if call_stack:
+                    parent = call_stack[-1][0]
+                    low[parent] = min(low[parent], low[v])
+                if low[v] == index[v]:
+                    comp: list[Any] = []
+                    while True:
+                        w = stack.pop()
+                        on_stack.discard(w)
+                        comp.append(w)
+                        if w == v:
+                            break
+                    sccs.append(comp)
+
+    livelock_sccs = 0
+    for comp in sccs:
+        is_cycle = len(comp) > 1 or (comp[0] in edges.get(comp[0], ()))
+        if not is_cycle:
+            continue
+        # Only count cycles where at least one entity has already been created.
+        if all(all(s is None for s in g[0]) for g in comp):
+            continue
+        livelock_sccs += 1
+        level = "ERROR" if liveness_rules else "WARN"
+        if livelock_sccs <= 3:
+            record_fn(
+                ("R22", "scc", livelock_sccs),
+                "R22",
+                level,
+                "global",
+                f"检测到包含 {len(comp)} 个非终态的可达循环强连通分量（无强公平性假设时可能活锁/无限空转）",
+                g=comp[0],
+                ev="",
+            )
+
+    # Check explicit liveness rules: whenever `when` holds, no reachable cycle may avoid `leads_to`.
+    liveness_violations = 0
+    for rule in liveness_rules:
+        triggered = [g for g in visited if holds_fn(rule.when, g)]
+        if not triggered:
+            continue
+        for comp in sccs:
+            is_cycle = len(comp) > 1 or (comp[0] in edges.get(comp[0], ()))
+            if not is_cycle:
+                continue
+            comp_set = set(comp)
+            if any(holds_fn(rule.leads_to, g) for g in comp):
+                continue
+            # Check if any triggered state can reach this cycle without hitting leads_to first.
+            seen = {g for g in triggered if not holds_fn(rule.leads_to, g)}
+            q = collections.deque(seen)
+            hit: Any = None
+            while q:
+                cur = q.popleft()
+                if cur in comp_set:
+                    hit = cur
+                    break
+                for nxt in edges.get(cur, ()):
+                    if nxt in seen or holds_fn(rule.leads_to, nxt):
+                        continue
+                    seen.add(nxt)
+                    q.append(nxt)
+            if hit is not None:
+                liveness_violations += 1
+                record_fn(
+                    ("R22", rule.id),
+                    "R22",
+                    "ERROR",
+                    rule.id,
+                    f"强活性违例（{rule.desc or rule.id}）：触发态可落入永不到达 leads_to 的循环环路",
+                    g=hit,
+                    ev="",
+                )
+                break
+    return {"livelock_sccs": livelock_sccs, "liveness_violations": liveness_violations}
+
+
+# ----------------------------------------------------------------- Exporters
+def _pascal(name: str) -> str:
+    parts = re.split(r"[^A-Za-z0-9]+", name or "DomainModel")
+    out = "".join(p.capitalize() for p in parts if p)
+    return out if out and out[0].isalpha() else "Model" + out
+
+
+def export_tla(m: Any) -> str:
+    """Compile closure model into a runnable TLA+ module + companion TLC config comment."""
+    mod = _pascal(m.meta.get("name") or next(iter(m.ents), "Domain"))
+    ent_names = list(m.ents)
+    var_names = list(getattr(m, "vars", {}))
+    res_names = list(m.resources)
+    all_vars = (
+        [f"st_{e}" for e in ent_names]
+        + [f"res_{r}" for r in res_names]
+        + list(var_names)
+    )
+    lines = [
+        f"---------------------------- MODULE {mod} ----------------------------",
+        "EXTENDS Integers, FiniteSets, TLC",
+        "",
+        "VARIABLES " + ", ".join(all_vars),
+        f"vars == <<{', '.join(all_vars)}>>",
+        "",
+        "Init ==",
+    ]
+    for e in ent_names:
+        lines.append(f'  /\\ st_{e} = "NONE"')
+    for r in res_names:
+        lines.append(f"  /\\ res_{r} = 0")
+    for v, spec in getattr(m, "vars", {}).items():
+        init_val = spec.get("init", 0)
+        tla_val = (
+            "TRUE"
+            if init_val is True
+            else ("FALSE" if init_val is False else str(init_val))
+        )
+        lines.append(f"  /\\ {v} = {tla_val}")
+    lines.append("")
+
+    actions: list[str] = []
+    for e in m.ents.values():
+        if e.created:
+            act = f"Create_{_pascal(e.name)}"
+            actions.append(act)
+            unchanged = [v for v in all_vars if v != f"st_{e.name}"]
+            lines.append(f"{act} ==")
+            lines.append(f'  /\\ st_{e.name} = "NONE"')
+            lines.append(f'  /\\ st_{e.name}\' = "{e.initial}"')
+            for r in e.created["acq"]:
+                lines.append(f"  /\\ res_{r}' = res_{r} + 1")
+                unchanged = [v for v in unchanged if v != f"res_{r}"]
+            for r in e.created["rel"]:
+                lines.append(f"  /\\ res_{r} > 0 /\\ res_{r}' = res_{r} - 1")
+                unchanged = [v for v in unchanged if v != f"res_{r}"]
+            if unchanged:
+                lines.append(f"  /\\ UNCHANGED <<{', '.join(unchanged)}>>")
+            lines.append("")
+        for t in e.trans:
+            act = f"Step_{_pascal(t.id)}"
+            actions.append(act)
+            unchanged = [v for v in all_vars if v != f"st_{e.name}"]
+            lines.append(f"{act} ==")
+            lines.append(f'  /\\ st_{e.name} = "{t.frm}"')
+            lines.append(f'  /\\ st_{e.name}\' = "{t.to}"')
+            for r in t.acq:
+                lines.append(f"  /\\ res_{r}' = res_{r} + 1")
+                unchanged = [v for v in unchanged if v != f"res_{r}"]
+            for r in t.rel:
+                lines.append(f"  /\\ res_{r} > 0 /\\ res_{r}' = res_{r} - 1")
+                unchanged = [v for v in unchanged if v != f"res_{r}"]
+            if unchanged:
+                lines.append(f"  /\\ UNCHANGED <<{', '.join(unchanged)}>>")
+            lines.append("")
+
+    lines.append("Next == " + (" \\/ ".join(actions) if actions else "UNCHANGED vars"))
+    lines.append("")
+    lines.append("Spec == Init /\\ [][Next]_vars /\\ WF_vars(Next)")
+    lines.append("")
+    term_preds = []
+    for e in m.ents.values():
+        tset = ", ".join(f'"{s}"' for s in sorted(e.terminal))
+        term_preds.append(f'(st_{e.name} = "NONE" \\/ st_{e.name} \\in {{{tset}}})')
+    lines.append("Complete == " + " /\\ ".join(term_preds))
+    res_zero = " /\\ ".join(f"res_{r} = 0" for r in res_names) or "TRUE"
+    lines.append(f"ResourceConservation == Complete => ({res_zero})")
+    lines.append("SafetyInv == ResourceConservation")
+    lines.append("EventuallyComplete == <>Complete")
+    lines.append(
+        "============================================================================="
+    )
+    lines.append("\\* Companion TLC .cfg:")
+    lines.append("\\* SPECIFICATION Spec")
+    lines.append("\\* INVARIANT SafetyInv")
+    lines.append("\\* PROPERTY EventuallyComplete")
+    return "\n".join(lines) + "\n"
+
+
+def export_quint(m: Any) -> str:
+    """Compile closure model into a Quint (.qnt) specification producing ITF JSON traces."""
+    mod = _pascal(m.meta.get("name") or next(iter(m.ents), "Domain"))
+    ent_names = list(m.ents)
+    res_names = list(m.resources)
+    var_specs = getattr(m, "vars", {})
+    lines = [f"module {mod} {{"]
+    for e in ent_names:
+        lines.append(f"  var st_{e}: str")
+    for r in res_names:
+        lines.append(f"  var res_{r}: int")
+    for v, spec in var_specs.items():
+        vtype = "bool" if isinstance(spec.get("init"), bool) else "int"
+        lines.append(f"  var {v}: {vtype}")
+    lines.append("")
+    lines.append("  action init = all {")
+    init_stmts = [f'    st_{e}\' = "NONE"' for e in ent_names]
+    init_stmts += [f"    res_{r}' = 0" for r in res_names]
+    for v, spec in var_specs.items():
+        iv = spec.get("init", 0)
+        qval = "true" if iv is True else ("false" if iv is False else str(iv))
+        init_stmts.append(f"    {v}' = {qval}")
+    lines.append(",\n".join(init_stmts))
+    lines.append("  }")
+    lines.append("")
+
+    all_vars = (
+        [f"st_{e}" for e in ent_names]
+        + [f"res_{r}" for r in res_names]
+        + list(var_specs)
+    )
+    act_names: list[str] = []
+    for e in m.ents.values():
+        if e.created:
+            an = f"create_{e.name}"
+            act_names.append(an)
+            stmts = [f'    st_{e.name} == "NONE"', f'    st_{e.name}\' = "{e.initial}"']
+            touched = {f"st_{e.name}"}
+            for r in e.created["acq"]:
+                stmts.append(f"    res_{r}' = res_{r} + 1")
+                touched.add(f"res_{r}")
+            for r in e.created["rel"]:
+                stmts.append(f"    res_{r} > 0")
+                stmts.append(f"    res_{r}' = res_{r} - 1")
+                touched.add(f"res_{r}")
+            for uv in all_vars:
+                if uv not in touched:
+                    stmts.append(f"    {uv}' = {uv}")
+            lines.append(f"  action {an} = all {{")
+            lines.append(",\n".join(stmts))
+            lines.append("  }")
+        for t in e.trans:
+            an = f"step_{t.id.lower()}"
+            act_names.append(an)
+            stmts = [f'    st_{e.name} == "{t.frm}"', f'    st_{e.name}\' = "{t.to}"']
+            touched = {f"st_{e.name}"}
+            for r in t.acq:
+                stmts.append(f"    res_{r}' = res_{r} + 1")
+                touched.add(f"res_{r}")
+            for r in t.rel:
+                stmts.append(f"    res_{r} > 0")
+                stmts.append(f"    res_{r}' = res_{r} - 1")
+                touched.add(f"res_{r}")
+            for uv in all_vars:
+                if uv not in touched:
+                    stmts.append(f"    {uv}' = {uv}")
+            lines.append(f"  action {an} = all {{")
+            lines.append(",\n".join(stmts))
+            lines.append("  }")
+
+    lines.append("")
+    lines.append("  action step = any {")
+    lines.append(",\n".join(f"    {an}" for an in act_names) or "    init")
+    lines.append("  }")
+    lines.append("")
+    term_preds = []
+    for e in m.ents.values():
+        tset = ", ".join(f'"{s}"' for s in sorted(e.terminal))
+        term_preds.append(
+            f'(st_{e.name} == "NONE" or Set({tset}).contains(st_{e.name}))'
+        )
+    lines.append("  val complete = " + " and ".join(term_preds))
+    res_zero = " and ".join(f"res_{r} == 0" for r in res_names) or "true"
+    lines.append(f"  val safetyInv = not(complete) or ({res_zero})")
+    lines.append("  temporal eventuallyComplete = eventually(complete)")
+    lines.append("}")
+    return "\n".join(lines) + "\n"
+
+
+def export_story(m: Any) -> str:
+    """Export a lint-valid 6-dimension arc-verify Storyline YAML skeleton from closure model."""
+    story_id = re.sub(
+        r"[^a-z0-9_]+", "_", str(m.meta.get("name") or "closure_story").lower()
+    ).strip("_")
+    first_ent = next(iter(m.ents.values()))
+    lines = [
+        f"story_id: {story_id}",
+        f"focal_entity: {first_ent.name}.id",
+        "world_flags:",
+    ]
+    for e in m.ents.values():
+        lines.append(f"  {e.name}_status: {e.name}.status")
+    for r in m.resources:
+        lines.append(f"  res_{r}: resource:{r}")
+    lines.append("checkpoints:")
+    lines.append("  - save_id: save_01_initial")
+    lines.append("    parent: root")
+    lines.append("    engine: dir")
+    lines.append("    assert_flags:")
+    for e in m.ents.values():
+        lines.append(f"      {e.name}_status: {e.initial}")
+    lines.append("routes:")
+    endings: list[str] = []
+    for e in m.ents.values():
+        for t in e.trans:
+            rid = re.sub(r"[^a-z0-9_]+", "_", f"route_{e.name}_{t.id}".lower())
+            end_id = re.sub(r"[^A-Z0-9_]+", "_", f"END_{e.name}_{t.to}".upper())
+            if end_id not in endings:
+                endings.append(end_id)
+            ev_src = m.src.get(t.ev, "actor")
+            behavior = "ALLOW_TRANSITION"
+            if ev_src == "timer":
+                behavior = "ASYNC_HOLD_ESCAPE"
+            lines.append(f"  - route_id: {rid}")
+            lines.append("    load_save: save_01_initial")
+            lines.append("    runner_type: fullstack_e2e")
+            lines.append(f"    write_scope: [tests/e2e/{story_id}_test.go]")
+            lines.append(f"    runtime_ns: ns_{rid}")
+            lines.append("    sequence:")
+            lines.append("      - step: 1")
+            lines.append(f"        choice: {e.name}.{t.ev}")
+            lines.append(f"        expected_behavior: {behavior}")
+            lines.append(f"        before_state: {{{e.name}_status: {t.frm}}}")
+            lines.append(f"        expect_status: {t.to}")
+            lines.append(f"        butterfly_probes: {{{e.name}_status: {t.to}}}")
+            if behavior == "ASYNC_HOLD_ESCAPE":
+                lines.append("        anti_softlock: timer_converges_to_terminal")
+            lines.append(f"    unlocks_ending: {end_id}")
+        for state, policy in e.race.items():
+            rid = re.sub(r"[^a-z0-9_]+", "_", f"route_race_{e.name}_{state}".lower())
+            end_id = re.sub(r"[^A-Z0-9_]+", "_", f"END_RACE_{e.name}_{state}".upper())
+            if end_id not in endings:
+                endings.append(end_id)
+            lines.append(f"  - route_id: {rid}")
+            lines.append("    load_save: save_01_initial")
+            lines.append("    runner_type: fullstack_e2e")
+            lines.append(f"    write_scope: [tests/e2e/{story_id}_race_test.go]")
+            lines.append(f"    runtime_ns: ns_{rid}")
+            lines.append("    sequence:")
+            lines.append("      - step: 1")
+            lines.append(f"        choice: {e.name}.concurrent_race_{state}")
+            lines.append("        expected_behavior: CONCURRENT_CONTENTION")
+            lines.append(f"        before_state: {{{e.name}_status: {state}}}")
+            lines.append("        expect_status: SINGLE_WINNER")
+            lines.append(f"        butterfly_probes: {{{e.name}_status: RESOLVED}}")
+            lines.append(f"        forbidden_effects: [DOUBLE_TRANSITION, LOST_UPDATE]")
+            lines.append(f"    unlocks_ending: {end_id}")
+    lines.append("required_endings:")
+    for end_id in endings:
+        lines.append(f"  - {end_id}")
+    return "\n".join(lines) + "\n"

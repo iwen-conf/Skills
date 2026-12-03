@@ -186,6 +186,14 @@ type CodeFailureCriteria struct {
 	MaxUBErrors int `yaml:"max_ub_errors,omitempty" json:"max_ub_errors,omitempty"`
 	// MaxRegressionPct 允许的最大性能退化百分比（大于0时生效）
 	MaxRegressionPct float64 `yaml:"max_regression_pct,omitempty" json:"max_regression_pct,omitempty"`
+	// EnforceZeroWeakTests 是否强制拦截空断言/恒真/遗留only等低含金量假测试
+	EnforceZeroWeakTests bool `yaml:"enforce_zero_weak_tests,omitempty" json:"enforce_zero_weak_tests,omitempty"`
+	// MaxWeakTests 允许的最大低含金量测试缺陷数（配合 EnforceZeroWeakTests 使用）
+	MaxWeakTests int `yaml:"max_weak_tests,omitempty" json:"max_weak_tests,omitempty"`
+	// MaxContractBreakages 允许的最大公开契约破坏性变更数（通常为0）
+	MaxContractBreakages int `yaml:"max_contract_breakages,omitempty" json:"max_contract_breakages,omitempty"`
+	// MaxA11yViolations 允许的最大无障碍与视觉布局违规数（通常为0）
+	MaxA11yViolations int `yaml:"max_a11y_violations,omitempty" json:"max_a11y_violations,omitempty"`
 	// RequireHarnessForPass 是否要求真实夹具存在才能判PASS
 	RequireHarnessForPass bool `yaml:"require_harness_for_pass,omitempty" json:"require_harness_for_pass,omitempty"`
 	// Summary 人类与AI可读的失败判定规则摘要
@@ -300,9 +308,29 @@ type RepoCodeProfile struct {
 	ToolsProbed bool `yaml:"tools_probed" json:"tools_probed"`
 }
 
+// PlannedLanguageTarget 描述多语言仓库中单个语言子目标的工具、命令与就绪状态
+type PlannedLanguageTarget struct {
+	// Language 子目标编程语言标识
+	Language string `yaml:"language" json:"language"`
+	// ToolName 选定的具体执行工具名
+	ToolName string `yaml:"tool_name" json:"tool_name"`
+	// Command 最终装配的可执行命令
+	Command string `yaml:"command" json:"command"`
+	// ToolAvailable 探测确认执行工具是否可用
+	ToolAvailable bool `yaml:"tool_available" json:"tool_available"`
+	// HarnessRequired 该子目标是否依赖特定测试夹具
+	HarnessRequired bool `yaml:"harness_required" json:"harness_required"`
+	// HarnessReady 仓库内是否已检测到所需测试夹具
+	HarnessReady bool `yaml:"harness_ready" json:"harness_ready"`
+	// MissingPrerequisite 导致该子目标阻塞的缺失前提说明
+	MissingPrerequisite string `yaml:"missing_prerequisite,omitempty" json:"missing_prerequisite,omitempty"`
+	// InstallHint 缺失工具时的安装指引
+	InstallHint string `yaml:"install_hint,omitempty" json:"install_hint,omitempty"`
+}
+
 // PlannedTechnique 描述面向特定代码库自动装配或用户定制后的单项目标测试计划项
 type PlannedTechnique struct {
-	// Index 目录序号（1..26）
+	// Index 目录序号（1..34）
 	Index int `yaml:"index" json:"index"`
 	// TechniqueID 测试技术标识
 	TechniqueID string `yaml:"technique_id" json:"technique_id"`
@@ -320,8 +348,10 @@ type PlannedTechnique struct {
 	PromotedByRisk bool `yaml:"promoted_by_risk,omitempty" json:"promoted_by_risk,omitempty"`
 	// TopOverlooked 是否属于最容易忽略的三项深度测试
 	TopOverlooked bool `yaml:"top_overlooked,omitempty" json:"top_overlooked,omitempty"`
-	// Language 选定的执行语言
+	// Language 选定的执行语言（多语言仓库联合执行时为 lang1+lang2 形式）
 	Language string `yaml:"language" json:"language"`
+	// Targets 多语言全栈仓库中拆分的各语言执行子目标列表
+	Targets []PlannedLanguageTarget `yaml:"targets,omitempty" json:"targets,omitempty"`
 	// ToolName 选定的具体执行工具名
 	ToolName string `yaml:"tool_name" json:"tool_name"`
 	// Command 最终装配的可执行命令
@@ -370,8 +400,10 @@ type CodeVerifyPlan struct {
 	PlanID string `yaml:"plan_id" json:"plan_id"`
 	// RepoRoot 目标仓库根目录路径
 	RepoRoot string `yaml:"repo_root" json:"repo_root"`
-	// PrimaryLanguage 计划锁定的目标语言
+	// PrimaryLanguage 计划锁定的主语言
 	PrimaryLanguage string `yaml:"primary_language" json:"primary_language"`
+	// TargetLanguages 计划覆盖的全部目标语言列表（全栈多语言模式）
+	TargetLanguages []string `yaml:"target_languages,omitempty" json:"target_languages,omitempty"`
 	// MaxTier 计划使用的最高优先级阈值
 	MaxTier CodePriorityTier `yaml:"max_tier" json:"max_tier"`
 	// Profile 仓库剖析摘要与真实风险信号证据
@@ -460,6 +492,18 @@ type CodeMetricPayload struct {
 	ProofsVerified int `json:"proofs_verified,omitempty"`
 	// ProofsFailed 形式化验证失败的证明目标数
 	ProofsFailed int `json:"proofs_failed,omitempty"`
+	// WeakTestsCount 反假绿门禁检出的空断言/恒真/only遗留等弱测试数量
+	WeakTestsCount int `json:"weak_tests_count,omitempty"`
+	// LinearizabilityViolations 并发操作历史线性一致性违例数
+	LinearizabilityViolations int `json:"linearizability_violations,omitempty"`
+	// TraceDivergences 实现运行轨迹偏离形式化模型的分歧数
+	TraceDivergences int `json:"trace_divergences,omitempty"`
+	// ContractBreakages OpenAPI/Protobuf 破坏性契约变更数
+	ContractBreakages int `json:"contract_breakages,omitempty"`
+	// A11yViolations UI无障碍与视觉布局违规数
+	A11yViolations int `json:"a11y_violations,omitempty"`
+	// SimulationSeeds 确定性并发仿真执行的随机种子数
+	SimulationSeeds int `json:"simulation_seeds,omitempty"`
 	// Coverage 八项代码覆盖率细分观测详情
 	Coverage *CoverageBreakdown `json:"coverage,omitempty"`
 	// Extra 扩展强类型观测字段映射
@@ -478,6 +522,8 @@ type CodeRunOptions struct {
 	AllowUncheckedHarness bool
 	// TimeoutSec 单项测试命令执行超时秒数（默认300秒）
 	TimeoutSec int
+	// ParallelJobs 并发执行的隔离工作协程数上限（默认4，1表示严格串行）
+	ParallelJobs int
 	// RepoRoot 覆盖仓库根目录路径
 	RepoRoot string
 }

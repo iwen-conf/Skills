@@ -21,6 +21,11 @@ func TestUnifiedLedgerPreservesVerifierSubcommandPosition(t *testing.T) {
 		{[]string{"code"}, []string{"code"}},
 		{[]string{"code", "--help"}, []string{"code", "--help"}},
 		{[]string{"code", "catalog", "--lang", "rust"}, []string{"code", "catalog", "--lang", "rust"}},
+		{[]string{"formal", "check", "--repo", "."}, []string{"formal", "check", "--db", "/project/.arc/arc.db", "--repo", "."}},
+		{[]string{"formal", "validate-trace", "--spec", "a.yaml", "--story", "s1"}, []string{"formal", "validate-trace", "--db", "/project/.arc/arc.db", "--spec", "a.yaml", "--story", "s1"}},
+		{[]string{"formal", "derive", "--spec", "a.yaml"}, []string{"formal", "derive", "--spec", "a.yaml"}},
+		{[]string{"formal", "linearizability", "--history", "ops.json"}, []string{"formal", "linearizability", "--history", "ops.json"}},
+		{[]string{"audit-tests", "--repo", "."}, []string{"audit-tests", "--repo", "."}},
 		{[]string{"checkpoint"}, []string{"checkpoint"}},
 	} {
 		original := append([]string{}, test.in...)
@@ -34,7 +39,7 @@ func TestUnifiedLedgerPreservesVerifierSubcommandPosition(t *testing.T) {
 	if got := extractVerifyRepoArg([]string{"code", "run", "--repo", "/tmp/other"}); got != "/tmp/other" {
 		t.Fatalf("extractVerifyRepoArg mismatch: got %q", got)
 	}
-	if shouldLockVerifyCommand([]string{"play", "story.yaml"}) || shouldLockVerifyCommand([]string{"code", "run"}) {
-		t.Fatal("long-running verify execution should not hold global arc.lock")
+	if shouldLockVerifyCommand([]string{"play", "story.yaml"}) || shouldLockVerifyCommand([]string{"code", "run"}) || shouldLockVerifyCommand([]string{"formal", "check"}) || shouldLockVerifyCommand([]string{"audit-tests"}) {
+		t.Fatal("long-running or stateless verify execution should not hold global arc.lock")
 	}
 }

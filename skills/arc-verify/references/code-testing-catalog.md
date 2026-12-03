@@ -1,8 +1,8 @@
-# Code-Level Testing Catalog (26 Techniques & 8 Coverage Metrics)
+# Code-Level Testing Catalog (34 Techniques & 8 Coverage Metrics)
 
-`arc verify code` provides risk-driven, multi-language **code-level testing** (unit, coverage, fuzzing, mutation, property-based, concurrency, memory safety, static/security analysis, performance, formal/model verification, docs, compatibility). It complements—rather than replaces—business E2E storyline verification (`arc verify play`).
+`arc verify code` provides risk-driven, **full-stack polyglot** code-level verification (unit, coverage, fuzzing, mutation, property-based, concurrency, memory safety, static/security analysis, performance, formal/TLA+/Quint protocol verification, linearizability, deterministic simulation, fault injection, API contract exploration, SQL migration safety, UI A11y/visual, and built-in anti-slop test quality gating). Default mode is **`--max-tier P3 --strict=true`** across **all detected languages** in the repository.
 
-## 1. Master 26-Technique Catalog (7 Structured Dimensions)
+## 1. Master 34-Technique Catalog (7 Structured Dimensions)
 
 Every technique in `arc verify code catalog` defines: **(1) Applicable Languages**, **(2) Trigger & Risk-Promotion Signals**, **(3) Execution Tools**, **(4) Result Metrics**, **(5) Failure Criteria**, **(6) Report Formats**, and **(7) Evidence Storage** (`code_verify_results` table + `.arc/verify/code/<run_id>/<tech_id>/` hashed artifacts).
 
@@ -30,10 +30,18 @@ Every technique in `arc verify code catalog` defines: **(1) Applicable Languages
 | 20 | `static_analysis` | 静态分析 | Static Analysis | `P0` | `clippy` (`-D warnings`) | Go `golangci-lint`/`go vet`, TS `tsc --noEmit`, Py `ruff`, C `clang-tidy` | `always_baseline` | `warnings > 0` or `exit != 0` |
 | 21 | `sast` | 安全代码扫描 | SAST | `P1` | `semgrep` / CodeQL | `semgrep`, Go `gosec`, Py `bandit`, CodeQL | **Promote**: `has_security_surface` | `high_vulns > 0` or `exit != 0` |
 | 22 | `dependency_audit` | 依赖安全审计 | Dependency Auditing | `P0` | `cargo-audit` / `cargo-deny` | Go `govulncheck`, TS `npm audit`, Py `pip-audit` | `has_dependencies`, `always_baseline` | Known CVE or supply-chain/license policy fail |
-| 23 | `formal_verification` | 形式化验证 | Formal Verification | `P3` | `Kani` / `Prusti` | C/C++ `cbmc` | **Promote**: `has_formal_harness` | `proofs_failed > 0` or counterexample found |
+| 23 | `formal_verification` | 形式化验证 | Formal Verification | `P3` | `Kani` / `Verus` | C/C++ `cbmc`, Py `CrossHair` (Z3), Go/TS formal proofs | **Promote**: `has_formal_harness` | `proofs_failed > 0` or counterexample found |
 | 24 | `model_based` | 模型测试 | Model-based Testing | `P3` | `proptest-state-machine` | Go `rapid` StateMachine, Py `hypothesis`, TS `fast-check` | `has_state_machine_or_protocol` | Real implementation diverges from state model |
 | 25 | `doctest` | 文档测试 | Documentation Testing | `P1` | `cargo test --doc` | Go `Example*` tests, Py `--doctest-modules` | `has_public_api_or_docs` | Doc examples fail to compile or assert |
-| 26 | `compatibility` | 兼容性测试 | Compatibility Testing | `P2` | `cargo check` / `cargo-hack` | Go cross-build, TS `tsc`, Py `tox` | `has_feature_or_option_matrix`, `has_cross_target_or_msrv` | Feature-matrix, MSRV, or target build fails |
+| 26 | `compatibility` | 兼容性测试 | Compatibility Testing | `P2` | `cargo check` / `cargo-hack` | Go cross-build, TS `tsc`, Py `tox`, Kotlin/Swift/ArkTS | `has_feature_or_option_matrix`, `has_cross_target_or_msrv` | Feature-matrix, MSRV, or target build fails |
+| 27 | `protocol_model_check` | 协议与TLA+模型检查 | Protocol & TLA+ Model Checking | `P2` | `arc verify formal check` | `quint verify` (ITF), `tlc` / `apalache-mc`, `check_closure.py` (R1-R22) | **Promote**: `has_formal_spec`, `has_state_machine_or_protocol`, `has_distributed_or_consensus` | Invariant/liveness counterexample or missing spec (`BLOCKED`) |
+| 28 | `trace_linearizability` | 轨迹一致性与线性化校核 | Trace Conformance & Linearizability | `P2` | `stateright` / `arc verify formal` | Go `porcupine` / built-in Wing-Gong solver, TS/Py trace validation | **Promote**: `has_distributed_or_consensus` | Non-linearizable history or trace divergence (`FAIL` / `SPECIFICATION_GAP`) |
+| 29 | `deterministic_simulation` | 确定性并发与时钟仿真 | Deterministic Simulation Testing (DST) | `P2` | `turmoil` / `madsim` | Go `testing/synctest`, TS fake-timers DST, Py deterministic loop | **Promote**: `has_distributed_or_consensus`, `has_async_timer_or_retry` | Any simulation seed violates invariant or deadlocks |
+| 30 | `fault_injection` | 故障注入与崩溃恢复验证 | Fault Injection & Crash Recovery | `P2` | `fail-rs` / crash harness | Go failpoints/toxiproxy, TS/Py mid-tx crash & outbox recovery | **Promote**: `has_persistence_or_tx`, `has_external_rpc_or_mq` | Partial failure leaves double-debit, orphan data, or unrecovered state |
+| 31 | `contract_api_explore` | 契约兼容性与状态化API探索 | API Contract & Stateful Exploration | `P1` | `schemathesis` / `buf` / `oasdiff` | OpenAPI / Swagger / Protobuf breaking & stateful fuzz checks | **Promote**: `has_api_contract` | Unapproved breaking change or 5xx/schema violation |
+| 32 | `sql_migration_safety` | 数据库迁移可逆与SQL安全 | SQL & Migration Safety Verification | `P1` | `squawk` / `sqlfluff` | PostgreSQL/MySQL DDL lock-hazard lint & Up/Down/Up reversibility | **Promote**: `has_sql_or_migration` | Locking DDL hazard, syntax error, or non-reversible migration |
+| 33 | `ui_a11y_visual` | UI无障碍与视觉布局门禁 | UI Accessibility & Visual Layout Gate | `P1` | `playwright` + `@axe-core/playwright` | Kotlin Roborazzi/Compose, Swift XCUITest A11y, ArkTS `hvigorw ohosTest` | **Promote**: `has_ui_components` | Any WCAG A/AA violation, horizontal overflow, or overlap |
+| 34 | `test_quality_gate` | 反假绿与测试含金量门禁 | Anti-Slop & Test Quality Gate | `P0` | `arc verify audit-tests` (built-in) | Zero-dep multi-lang scanner (Go/Rust/TS/Py/Kotlin/Swift/ArkTS) | `always_baseline`, `has_tests` | Zero-assertion test, tautology (`assert True`), `.only`, or blanket skip |
 
 ★ = Top-3 most commonly overlooked techniques (`mutation`, `property`, `fuzz`).
 
@@ -58,10 +66,10 @@ Never collapse coverage into a single unlabeled percentage. `arc verify code` tr
 
 ## 3. Four-Stage Rollout & Risk-Driven Promotion
 
-1. **P0 (Essential Baseline)**: `unit`, `integration`, `regression`, `coverage`, `static_analysis`, `dependency_audit`.
-2. **P1 (Deep Defect Discovery)**: `property`, `fuzz`, `mutation`, `boundary`, `parameterized`, `snapshot`, `sast`, `doctest`.
-3. **P2 (Low-Level Correctness & Reliability)**: `concurrency`, `data_race`, `memory_safety`, `differential`, `metamorphic`, `combinatorial`, `compatibility`.
-4. **P3 (Advanced Assurance & Performance)**: `benchmark`, `stress`, `soak`, `model_based`, `formal_verification`.
+1. **P0 (Essential Baseline)**: `unit`, `integration`, `regression`, `coverage`, `static_analysis`, `dependency_audit`, `test_quality_gate`.
+2. **P1 (Deep Defect Discovery & Contracts)**: `property`, `fuzz`, `mutation`, `boundary`, `parameterized`, `snapshot`, `sast`, `doctest`, `contract_api_explore`, `sql_migration_safety`, `ui_a11y_visual`.
+3. **P2 (Formal, Concurrency, Simulation & Fault Tolerance)**: `concurrency`, `data_race`, `memory_safety`, `differential`, `metamorphic`, `combinatorial`, `compatibility`, `protocol_model_check`, `trace_linearizability`, `deterministic_simulation`, `fault_injection`.
+4. **P3 (Full-Spectrum Aggressive Default)**: `benchmark`, `stress`, `soak`, `model_based`, `formal_verification` (CLI defaults to `--max-tier P3 --strict=true` across all detected repo languages).
 
 **Automatic Risk Promotion**: Even when running at `--max-tier P0`, `arc verify code plan` scans real code lines (`File:Line`) and forcibly promotes matching high-risk checks to `REQUIRED` (`EffectivePriority: P0`):
 - `unsafe` / FFI detected (`has_unsafe_or_ffi`) -> promotes `memory_safety` (Miri/ASan) & `fuzz`

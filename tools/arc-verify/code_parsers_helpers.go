@@ -100,6 +100,24 @@ func mergeCodeMetricPayloads(base, over CodeMetricPayload) CodeMetricPayload {
 	if over.ProofsFailed > 0 {
 		out.ProofsFailed = over.ProofsFailed
 	}
+	if over.WeakTestsCount > 0 {
+		out.WeakTestsCount = over.WeakTestsCount
+	}
+	if over.LinearizabilityViolations > 0 {
+		out.LinearizabilityViolations = over.LinearizabilityViolations
+	}
+	if over.TraceDivergences > 0 {
+		out.TraceDivergences = over.TraceDivergences
+	}
+	if over.ContractBreakages > 0 {
+		out.ContractBreakages = over.ContractBreakages
+	}
+	if over.A11yViolations > 0 {
+		out.A11yViolations = over.A11yViolations
+	}
+	if over.SimulationSeeds > 0 {
+		out.SimulationSeeds = over.SimulationSeeds
+	}
 	// 2. 合并八项代码覆盖率明细与扩展映射
 	if over.Coverage != nil {
 		if out.Coverage == nil {

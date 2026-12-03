@@ -28,7 +28,7 @@ func computeCodeGate(ledger *StoryLedger, planID, runID string, minTier CodePrio
 		minTier = plan.MaxTier
 	}
 	if minTier == TierUnspecified {
-		minTier = TierP1
+		minTier = TierP3
 	}
 	histFails, err := ledger.CountHistoricalCodeFails(planID)
 	if err != nil {

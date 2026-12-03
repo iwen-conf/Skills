@@ -260,6 +260,9 @@ func cmdTaskProof(args []string) int {
 		if codeExit, handled := tryEmitCodeTaskProofWithObligation(ledger, *graphID, *taskID, *obligation); handled {
 			return codeExit
 		}
+		if formalExit, handled := tryEmitFormalTaskProof(ledger, *graphID, *taskID, *obligation); handled {
+			return formalExit
+		}
 		fmt.Fprintf(os.Stderr, "arc verify task-proof: %v\n", err)
 		return 1
 	}

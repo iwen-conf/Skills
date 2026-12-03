@@ -19,11 +19,11 @@ import (
 func printCodeUsage() {
 	// 1. 打印六项代码级测试引擎子命令与标志说明
 	fmt.Fprintln(os.Stderr, `Usage:
-  arc verify code catalog  [--lang rust|go|typescript|python|c_cpp] [--tier P0|P1|P2|P3] [--technique ID] [--with-coverage] [--format json|yaml|ai-md]
-  arc verify code plan     [--repo DIR] [--lang LANG] [--max-tier P0|P1|P2|P3] [--plan-id ID] [--strict] [--all-applicable] [--no-probe] [--save] [--out FILE] [--format json|yaml|ai-md] [--db PATH]
-  arc verify code run      [--repo DIR] [--plan FILE|ID] [--plan-id ID] [--lang LANG] [--max-tier P0|P1|P2|P3] [--technique ID1,ID2] [--include-recommended] [--strict] [--dry-run] [--allow-unchecked-harness] [--timeout SEC] [--format json|ai-md] [--db PATH]
+  arc verify code catalog  [--lang rust|go|typescript|python|c_cpp|kotlin|swift|arkts|multi] [--tier P0|P1|P2|P3] [--technique ID] [--with-coverage] [--format json|yaml|ai-md]
+  arc verify code plan     [--repo DIR] [--lang LANG] [--max-tier P0|P1|P2|P3] [--plan-id ID] [--strict=true] [--all-applicable] [--no-probe] [--save] [--out FILE] [--format json|yaml|ai-md] [--db PATH]
+  arc verify code run      [--repo DIR] [--plan FILE|ID] [--plan-id ID] [--lang LANG] [--max-tier P0|P1|P2|P3] [--technique ID1,ID2] [--jobs 4] [--include-recommended] [--strict=true] [--dry-run] [--allow-unchecked-harness] [--timeout SEC] [--format json|ai-md] [--db PATH]
   arc verify code explain  [--plan ID] [--run ID] [--format json|ai-md] [--db PATH]
-  arc verify code gate     [--plan ID] [--run ID] [--min-tier P0|P1|P2|P3] [--require-overlooked] [--format json|ai-md] [--db PATH]
+  arc verify code gate     [--plan ID] [--run ID] [--min-tier P0|P1|P2|P3] [--require-overlooked=true] [--format json|ai-md] [--db PATH]
   arc verify code snapshot [--plan ID] [--run ID] --out <empty_dir> [--db PATH]`)
 }
 

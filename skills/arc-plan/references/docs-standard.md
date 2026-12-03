@@ -14,7 +14,7 @@ Standard directory architecture, single-source-of-truth (SSOT) boundaries, and r
 | Category Directory | `docs_scaffold.py --kind` | Canonical Files | Owns (Single Source of Truth) |
 |---|---|---|---|
 | `docs/00-产品需求/` | `prd` | `NN-<主题>.md` | Product PRD, problem statement, core concept, verifiable capabilities, domain vocabulary, verbatim non-goals, open questions |
-| `docs/01-系统设计/` | `design` / `closure` | `NN-<主题>.md`, `<domain>.closure.yaml` | Architecture boundaries, data/sequence models, `github_health.py` dependency vet record, and single-file R1–R20 business closure state machine |
+| `docs/01-系统设计/` | `design` / `closure` / `quint` / `tla` | `NN-<主题>.md`, `<domain>.closure.yaml`, `<domain>.qnt`, `<domain>.tla` + `.cfg` | Architecture boundaries, data/sequence models, `github_health.py` dependency vet record, R1–R22 closure state machine, and TLA+/Quint formal specs |
 | `docs/02-API记录/` | `api` | `NN-<模块>.md` | Human-readable API summary/index linking authoritative `openapi.yaml` / `*.proto` / SQL migrations (`~/.agents/skills/_shared/api-contract.md`) |
 | `docs/03-执行任务/` | `task` | `NN-<任务名>.md` | **Single-File Execution Plan** for L2 / cross-session / multi-end tasks (L0/L1 single-session work uses inline brief + `.arc/arc.db`, no `03` file unless requested) |
 | `docs/07-测试质量/` | `test` | `NN-<主题>.md`, `业务流/` | Persistent Storyline E2E flow catalogs & verification matrices (`arc-verify`) |
@@ -103,9 +103,9 @@ Replaces 5 nested directories while preserving **100% of execution rigor** (pre-
 
 ---
 
-## 5. R1–R20 Business Closure Model Schema (`docs/01-系统设计/<domain>.closure.yaml`)
+## 5. R1–R22 Formal Business Closure & TLA+/Quint Models (`docs/01-系统设计/`)
 
-Validate directly via `python3 ~/.agents/skills/arc-plan/scripts/check_closure.py check <spec>` and `gate <spec>`. Do **not** copy Python checker scripts into `docs/`.
+Validate directly via `python3 ~/.agents/skills/arc-plan/scripts/check_closure.py check <spec>`, `gate <spec>`, and `arc verify formal check --repo .`. Export directly via `check_closure.py export-tla|export-quint|export-story <spec> --out <file>`. Optional formal fields: `variables` (bounded ints/bools), transition `effects`, evaluable AST `guard` predicates, arithmetic `invariants[].expr`, `liveness` (`when -> leads_to`, R22 SCC livelock check), and `model_options: { interleave_internal: true, simulate_crash_mid_cascade: true }` (R21). Do **not** copy Python checker scripts into `docs/`.
 
 ```yaml
 meta:

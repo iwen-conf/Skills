@@ -21,10 +21,17 @@ import argparse
 import collections
 import datetime
 import hashlib
+import importlib
 import json
 import os
 import re
 import sys
+
+_SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+
+closure_formal = importlib.import_module("closure_formal")
 
 try:
     import yaml  # type: ignore
@@ -52,6 +59,8 @@ RULES = {
     "R18": "人工操作有反馈",
     "R19": "等待态有兜底(超时/联动)",
     "R20": "竞态点有裁决策略",
+    "R21": "并发与异步交错安全",
+    "R22": "强活性与防活锁收敛",
     "W": "豁免有效性",
 }
 VALID_SOURCES = {"actor", "external", "timer", "internal"}
@@ -112,6 +121,7 @@ class Trans:
         self.feedback = (S(d.get("feedback")) or "").strip()
         self.acq = [S(x) for x in as_list(d.get("acquires"))]
         self.rel = [S(x) for x in as_list(d.get("releases"))]
+        self.effects = as_map(d.get("effects"))
         self.term_by = (S(d.get("terminates_by")) or "").strip()
 
 
@@ -143,9 +153,7 @@ def load_spec(path):
     if path.lower().endswith(".json"):
         return json.loads(text), sha
     if yaml is None:
-        raise RuntimeError(
-            "读取 YAML 需要 PyYAML：pip install pyyaml（或把 spec 存成 .json）"
-        )
+        return closure_formal.load_yaml_fallback(text), sha
     return yaml.safe_load(text), sha
 
 
@@ -156,11 +164,17 @@ def build_model(spec, add):
     m.actors = {S(k): as_map(v) for k, v in as_map(spec.get("actors")).items()}
     m.events = {S(k): as_map(v) for k, v in as_map(spec.get("events")).items()}
     m.resources = {S(k): v for k, v in as_map(spec.get("resources")).items()}
+    m.vars = {
+        S(k): (as_map(v) if isinstance(v, dict) else {"init": v})
+        for k, v in as_map(spec.get("variables")).items()
+    }
+    m.model_options = as_map(spec.get("model_options"))
     m.reqs = {S(k): v for k, v in as_map(spec.get("requirements")).items()}
     m.waivers = [as_map(w) for w in as_list(spec.get("waivers"))]
     m.ents = collections.OrderedDict()
     m.scen = collections.OrderedDict()
     m.invs = []
+    m.liveness = []
     m.fatal = False
 
     if not m.actors:
@@ -225,6 +239,7 @@ def build_model(spec, add):
                 "emits": [S(x) for x in as_list(cb.get("emits"))],
                 "acq": [S(x) for x in as_list(cb.get("acquires"))],
                 "rel": [S(x) for x in as_list(cb.get("releases"))],
+                "effects": as_map(cb.get("effects")),
             }
             c = e.created
             if c["event"] not in m.events:
@@ -363,14 +378,24 @@ def build_model(spec, add):
         iv = Model()
         iv.id = S(inv.get("id")) or f"INV-{i + 1}"
         iv.desc = S(inv.get("desc")) or ""
+        iv.expr = (S(inv.get("expr")) or "").strip()
+        iv.expr_tree = closure_formal.parse_safe_expr(iv.expr) if iv.expr else None
         iv.when = {
             S(k): [S(x) for x in as_list(v)] for k, v in as_map(inv.get("when")).items()
         }
         iv.then = {
             S(k): [S(x) for x in as_list(v)] for k, v in as_map(inv.get("then")).items()
         }
-        if not iv.when or not iv.then:
-            add("R6", "ERROR", iv.id, "不变量必须同时有 when 和 then")
+        if iv.expr:
+            if iv.expr_tree is None:
+                add(
+                    "R6",
+                    "ERROR",
+                    iv.id,
+                    f"不变量表达式语法非法或含不支持运算：{iv.expr}",
+                )
+        elif not iv.when or not iv.then:
+            add("R6", "ERROR", iv.id, "不变量必须写 expr，或同时写 when 和 then")
         for part in (iv.when, iv.then):
             for en, ss in part.items():
                 if en not in m.ents:
@@ -380,6 +405,30 @@ def build_model(spec, add):
                     if s != "@none" and s not in m.ents[en].states:
                         add("R6", "ERROR", iv.id, f"实体 {en} 没有状态「{s}」")
         m.invs.append(iv)
+
+    for i, lv in enumerate(as_list(spec.get("liveness"))):
+        lv = as_map(lv)
+        rule = Model()
+        rule.id = S(lv.get("id")) or f"LIVE-{i + 1}"
+        rule.desc = S(lv.get("desc")) or ""
+        rule.when = {
+            S(k): [S(x) for x in as_list(v)] for k, v in as_map(lv.get("when")).items()
+        }
+        rule.leads_to = {
+            S(k): [S(x) for x in as_list(v)]
+            for k, v in as_map(lv.get("leads_to")).items()
+        }
+        if not rule.when or not rule.leads_to:
+            add("R6", "ERROR", rule.id, "活性规则(liveness)必须同时有 when 和 leads_to")
+        for part in (rule.when, rule.leads_to):
+            for en, ss in part.items():
+                if en not in m.ents:
+                    add("R6", "ERROR", rule.id, f"活性规则引用了未定义实体「{en}」")
+                    continue
+                for s in ss:
+                    if s != "@none" and s not in m.ents[en].states:
+                        add("R6", "ERROR", rule.id, f"实体 {en} 没有状态「{s}」")
+        m.liveness.append(rule)
 
     for w in m.waivers:
         if (
@@ -743,6 +792,13 @@ def model_check(m, add, max_states):
     idx = {n: i for i, n in enumerate(names)}
     res_names = list(m.resources)
     ridx = {r: i for i, r in enumerate(res_names)}
+    var_names = list(getattr(m, "vars", {}))
+    var_specs = getattr(m, "vars", {})
+    known_symbols = set(names) | set(res_names) | set(var_names)
+    opts = getattr(m, "model_options", {})
+    interleave_mode = bool(opts.get("interleave_internal"))
+    crash_mode = bool(opts.get("simulate_crash_mid_cascade"))
+    async_mode = interleave_mode or crash_mode
     subs = collections.defaultdict(list)
     for n in names:
         e = ents[n]
@@ -756,6 +812,14 @@ def model_check(m, add, max_states):
     ctx = {"g": None, "ev": None}
     visited = {}
 
+    def env_of(est, bal, vtuple):
+        env = {n: est[idx[n]] for n in names}
+        for r in res_names:
+            env[r] = bal[ridx[r]]
+        for vi, vn in enumerate(var_names):
+            env[vn] = vtuple[vi]
+        return env
+
     def trace_of(g, extra=None):
         evs, cur = [], g
         while visited.get(cur) is not None:
@@ -768,7 +832,12 @@ def model_check(m, add, max_states):
         return " → ".join(evs) if evs else "(初始)"
 
     def snap(g):
-        return "；".join(f"{n}={g[0][idx[n]] or '∅'}" for n in names)
+        parts = [f"{n}={g[0][idx[n]] or '∅'}" for n in names]
+        if var_names:
+            parts.extend(f"{vn}={g[2][vi]}" for vi, vn in enumerate(var_names))
+        if async_mode and g[3]:
+            parts.append(f"pending={list(g[3])}")
+        return "；".join(parts)
 
     def record(key, rule, level, target, msg, g=None, ev=None):
         if key in found:
@@ -806,43 +875,65 @@ def model_check(m, add, max_states):
     def tasks_for(evs):
         return tuple((ev, n) for ev in evs for n in subs.get(ev, ()))
 
-    def cascade(est, bal, tasks, depth):
-        if not tasks:
-            yield est, bal
-            return
+    def select_transitions(e, cur, ev, trs, env):
+        if len(trs) == 1 and not trs[0].guard:
+            return trs
+        evaluable = []
+        prose = []
+        for t in trs:
+            gv = closure_formal.eval_guard(t.guard, env, known_symbols)
+            if gv is None:
+                prose.append(t)
+            elif gv is True:
+                evaluable.append(t)
+        if len(evaluable) > 1:
+            record(
+                ("R4", "dyn", e.name, cur, ev),
+                "R4",
+                "ERROR",
+                f"{e.name}.{cur}+{ev}",
+                f"运行时多个 guard 同时为真（{', '.join(t.id for t in evaluable)}），状态流转存在非确定性冲突",
+            )
+        return evaluable + prose
 
-        if depth > MAX_CASCADE:
-            raise CascadeOverflow()
-        (ev, n), rest = tasks[0], tasks[1:]
+    def step_single(est, bal, vtuple, ev, n):
         i, e = idx[n], ents[n]
         cur = est[i]
+        env = env_of(est, bal, vtuple)
         if cur is None:
             if e.created and e.created["event"] == ev:
                 c = e.created
                 b2 = apply_res(bal, c["acq"], c["rel"], f"{n} 创建")
-                if b2 is not None:
-                    yield from cascade(
-                        est[:i] + (e.initial,) + est[i + 1 :],
-                        b2,
-                        rest + tasks_for(c["emits"]),
-                        depth + 1,
-                    )
-            else:
-                yield from cascade(est, bal, rest, depth + 1)
-            return
+                if b2 is None:
+                    return []
+                v2 = closure_formal.apply_var_effects(
+                    vtuple,
+                    var_names,
+                    var_specs,
+                    c.get("effects") or {},
+                    env,
+                    f"{n} 创建",
+                    record,
+                )
+                if v2 is None:
+                    return []
+                return [(est[:i] + (e.initial,) + est[i + 1 :], b2, v2, c["emits"])]
+            return [(est, bal, vtuple, [])]
         trs = e.by_se.get((cur, ev))
         if trs:
-            for t in trs:
+            matched = select_transitions(e, cur, ev, trs, env)
+            out = []
+            for t in matched:
                 b2 = apply_res(bal, t.acq, t.rel, t.id)
                 if b2 is None:
                     continue
-                yield from cascade(
-                    est[:i] + (t.to,) + est[i + 1 :],
-                    b2,
-                    rest + tasks_for(t.emits),
-                    depth + 1,
+                v2 = closure_formal.apply_var_effects(
+                    vtuple, var_names, var_specs, t.effects, env, t.id, record
                 )
-            return
+                if v2 is None:
+                    continue
+                out.append((est[:i] + (t.to,) + est[i + 1 :], b2, v2, t.emits))
+            return out
         if m.src.get(ev) != "actor" and (cur, ev) not in ign[n]:
             dup = e.created and e.created["event"] == ev
             record(
@@ -853,18 +944,35 @@ def model_check(m, add, max_states):
                 f"事件「{ev}」（{m.src.get(ev)}）{'重复到达' if dup else '在该状态下到达'}时，{n} 既没有处理流转也没有声明 ignores——"
                 "迟到/重复/乱序的事件会被悄悄吞掉或引发数据不一致",
             )
-        yield from cascade(est, bal, rest, depth + 1)
+        return [(est, bal, vtuple, [])]
+
+    def cascade(est, bal, vtuple, tasks, depth):
+        if not tasks:
+            yield est, bal, vtuple
+            return
+        if depth > MAX_CASCADE:
+            raise CascadeOverflow()
+        (ev, n), rest = tasks[0], tasks[1:]
+        for est2, bal2, v2, emitted in step_single(est, bal, vtuple, ev, n):
+            yield from cascade(est2, bal2, v2, rest + tasks_for(emitted), depth + 1)
 
     root_events = [
         ev for ev, d in m.events.items() if m.src.get(ev) in ROOT_SOURCES and ev in subs
     ]
-    g0 = (tuple(None for _ in names), tuple(0 for _ in res_names))
+    v0 = tuple(var_specs[vn].get("init", 0) for vn in var_names)
+    g0 = (
+        (tuple(None for _ in names), tuple(0 for _ in res_names), v0, ())
+        if async_mode
+        else (tuple(None for _ in names), tuple(0 for _ in res_names), v0)
+    )
     visited[g0] = None
     queue = collections.deque([g0])
     edges = collections.defaultdict(set)
     truncated = False
 
     def complete(g):
+        if async_mode and g[3]:
+            return False
         c = [i for i, s in enumerate(g[0]) if s is not None]
         return bool(c) and all(g[0][i] in ents[names[i]].terminal for i in c)
 
@@ -875,10 +983,38 @@ def model_check(m, add, max_states):
                 return False
         return True
 
+    def enqueue(g, g2, label):
+        nonlocal truncated
+        if g2 == g:
+            return
+        edges[g].add(g2)
+        if g2 not in visited:
+            if len(visited) >= max_states:
+                truncated = True
+                return
+            visited[g2] = (g, label)
+            queue.append(g2)
+
     while queue:
         g = queue.popleft()
+        env = env_of(g[0], g[1], g[2])
         for iv in m.invs:
-            if holds(iv.when, g) and not holds(iv.then, g):
+            if iv.expr_tree is not None:
+                try:
+                    ok_expr = bool(closure_formal.eval_safe_tree(iv.expr_tree, env))
+                except Exception:
+                    ok_expr = False
+                if not ok_expr:
+                    record(
+                        ("R14", iv.id),
+                        "R14",
+                        "ERROR",
+                        iv.id,
+                        f"表达式不变量被违反（{iv.expr}）：{iv.desc or iv.id}",
+                        g=g,
+                        ev="",
+                    )
+            elif holds(iv.when, g) and not holds(iv.then, g):
                 record(
                     ("R14", iv.id),
                     "R14",
@@ -899,30 +1035,64 @@ def model_check(m, add, max_states):
                 g=g,
                 ev="",
             )
-        for ev in root_events:
-            ctx["g"], ctx["ev"] = g, ev
-            try:
-                outs = list(cascade(g[0], g[1], tasks_for([ev]), 0))
-            except CascadeOverflow:
-                record(
-                    ("R13", ev),
-                    "R13",
-                    "ERROR",
-                    "cascade",
-                    f"事件「{ev}」触发的联动超过 {MAX_CASCADE} 层，疑似无限联动",
-                )
-                continue
-            for est2, bal2 in outs:
-                g2 = (est2, bal2)
-                if g2 == g:
-                    continue
-                edges[g].add(g2)
-                if g2 not in visited:
-                    if len(visited) >= max_states:
-                        truncated = True
+        if async_mode:
+            pending = g[3]
+            # 1. Dispatch any pending internal task non-deterministically (out-of-order interleaving).
+            for pi, (pev, pn) in enumerate(pending):
+                rest_q = pending[:pi] + pending[pi + 1 :]
+                ctx["g"], ctx["ev"] = g, f"async:{pev}->{pn}"
+                for est2, bal2, v2, emitted in step_single(g[0], g[1], g[2], pev, pn):
+                    nxt_q = rest_q + tasks_for(emitted)
+                    if len(nxt_q) > MAX_CASCADE:
+                        record(
+                            ("R21", pev),
+                            "R21",
+                            "ERROR",
+                            pev,
+                            f"异步交错队列超过 {MAX_CASCADE} 条未消费内部事件，存在消息风暴/级联溢出",
+                        )
                         continue
-                    visited[g2] = (g, ev)
-                    queue.append(g2)
+                    enqueue(g, (est2, bal2, v2, nxt_q), f"async:{pev}->{pn}")
+            # 2. Mid-cascade crash drops in-flight internal queue (tests crash-recovery & outbox safety).
+            if crash_mode and pending:
+                ctx["g"], ctx["ev"] = g, "CRASH_DROP_QUEUE"
+                crashed = (g[0], g[1], g[2], ())
+                enqueue(g, crashed, "CRASH_DROP_QUEUE")
+            # 3. Root external/actor/timer events can interleave even while pending internal queue is non-empty!
+            for ev in root_events:
+                ctx["g"], ctx["ev"] = g, ev
+                first_tasks = tasks_for([ev])
+                if not first_tasks:
+                    continue
+                (tev, tn), more_same = first_tasks[0], first_tasks[1:]
+                for est2, bal2, v2, emitted in step_single(g[0], g[1], g[2], tev, tn):
+                    nxt_q = pending + more_same + tasks_for(emitted)
+                    if len(nxt_q) > MAX_CASCADE:
+                        record(
+                            ("R21", ev),
+                            "R21",
+                            "ERROR",
+                            ev,
+                            f"并发事件「{ev}」交错导致待处理队列超过 {MAX_CASCADE}",
+                        )
+                        continue
+                    enqueue(g, (est2, bal2, v2, nxt_q), ev)
+        else:
+            for ev in root_events:
+                ctx["g"], ctx["ev"] = g, ev
+                try:
+                    outs = list(cascade(g[0], g[1], g[2], tasks_for([ev]), 0))
+                except CascadeOverflow:
+                    record(
+                        ("R13", ev),
+                        "R13",
+                        "ERROR",
+                        "cascade",
+                        f"事件「{ev}」触发的联动超过 {MAX_CASCADE} 层，疑似无限联动",
+                    )
+                    continue
+                for est2, bal2, v2 in outs:
+                    enqueue(g, (est2, bal2, v2), ev)
 
     # R15：每个可达状态都能走到"完结"（所有已创建实体都处于终态）
     done = {g for g in visited if complete(g)}
@@ -947,17 +1117,26 @@ def model_check(m, add, max_states):
     else:
         bad = [g for g in visited if g not in ok]
         for g in bad[:3]:
+            r_code = "R21" if (async_mode and not g[3]) else "R15"
             record(
-                ("R15", g),
-                "R15",
+                (r_code, g),
+                r_code,
                 "ERROR",
                 "global",
-                "存在可达的业务状态，从这里无论怎么操作都无法让所有实体走到终态（业务卡死/活锁）",
+                "存在可达的业务状态（含交错/半途崩溃态），从这里无论怎么操作都无法让所有实体走到终态（业务卡死）"
+                if r_code == "R21"
+                else "存在可达的业务状态，从这里无论怎么操作都无法让所有实体走到终态（业务卡死/活锁）",
                 g=g,
                 ev="",
             )
         if len(bad) > 3:
             add("R15", "ERROR", "global", f"……另有 {len(bad) - 3} 个同类卡死状态未列出")
+
+    # R22：强活性与防活锁（可达非终态强连通分量环路 + liveness leads_to 校验）
+    live_stats = closure_formal.check_liveness_and_sccs(
+        visited, edges, complete, m.liveness, holds, record, add, truncated
+    )
+
     for rule, level, target, msg, trace in found.values():
         add(rule, level, target, msg, trace)
     return {
@@ -965,6 +1144,9 @@ def model_check(m, add, max_states):
         "complete": len(done),
         "truncated": truncated,
         "root_events": len(root_events),
+        "livelock_sccs": live_stats["livelock_sccs"],
+        "liveness_violations": live_stats["liveness_violations"],
+        "async_interleaving": async_mode,
     }
 
 
@@ -1173,7 +1355,17 @@ def render_mermaid(m):
 # ----------------------------------------------------------------- 命令行
 def main(argv=None):
     ap = argparse.ArgumentParser(description="业务闭环检查器（arc-plan model）")
-    ap.add_argument("cmd", choices=["check", "gate", "render"])
+    ap.add_argument(
+        "cmd",
+        choices=[
+            "check",
+            "gate",
+            "render",
+            "export-tla",
+            "export-quint",
+            "export-story",
+        ],
+    )
     ap.add_argument("spec")
     ap.add_argument(
         "--report", help="报告输出路径（默认与 spec 同目录 04-closure-report.md）"
@@ -1181,6 +1373,7 @@ def main(argv=None):
     ap.add_argument(
         "--status", help="状态文件路径（默认与 spec 同目录 .closure-status.json）"
     )
+    ap.add_argument("--out", help="export-* 命令的输出文件路径（省略则打印到 stdout）")
     ap.add_argument("--max-states", type=int, default=300000)
     ap.add_argument(
         "--allow-warn",
@@ -1193,8 +1386,14 @@ def main(argv=None):
         ap.error("--max-states 必须大于 0")
     d = os.path.dirname(os.path.abspath(a.spec))
     status_path = a.status or os.path.join(d, ".closure-status.json")
+    h_checker = hashlib.sha256()
     with open(__file__, "rb") as checker:
-        checker_sha = hashlib.sha256(checker.read()).hexdigest()
+        h_checker.update(checker.read())
+    formal_mod_path = os.path.join(_SCRIPT_DIR, "closure_formal.py")
+    if os.path.isfile(formal_mod_path):
+        with open(formal_mod_path, "rb") as fmod:
+            h_checker.update(fmod.read())
+    checker_sha = h_checker.hexdigest()
     try:
         spec, sha = load_spec(a.spec)
     except Exception as ex:  # noqa
@@ -1232,6 +1431,22 @@ def main(argv=None):
     if a.cmd == "render":
         m = build_model(spec, lambda *x, **k: None)
         print(render_mermaid(m))
+        return 0
+    if a.cmd in ("export-tla", "export-quint", "export-story"):
+        m = build_model(spec, lambda *x, **k: None)
+        if a.cmd == "export-tla":
+            rendered = closure_formal.export_tla(m)
+        elif a.cmd == "export-quint":
+            rendered = closure_formal.export_quint(m)
+        else:
+            rendered = closure_formal.export_story(m)
+        if a.out:
+            os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
+            with open(a.out, "w", encoding="utf-8") as out_f:
+                out_f.write(rendered)
+            print(f"EXPORTED: {a.out}")
+        else:
+            print(rendered, end="")
         return 0
     m, findings, stats = run_checks(spec, a.max_states)
     summ = summarize(findings)
@@ -1285,7 +1500,12 @@ def main(argv=None):
     if diagnostic_ok and not passed:
         print("--allow-warn 仅令诊断退出码为 0；模型闸门仍为 FAIL。")
     if a.json:
-        print(json.dumps({"passed": passed, "summary": summ}, ensure_ascii=False))
+        print(
+            json.dumps(
+                {"passed": passed, "summary": summ, "stats": stats},
+                ensure_ascii=False,
+            )
+        )
     return 0 if passed or diagnostic_ok else 1
 
 

@@ -313,6 +313,21 @@ func evaluateCodeFailureCriteria(criteria CodeFailureCriteria, exitCode int, met
 	if metrics.ProofsFailed > 0 {
 		reasons = append(reasons, fmt.Sprintf("proofs_failed=%d > 0", metrics.ProofsFailed))
 	}
+	if criteria.EnforceZeroWeakTests && metrics.WeakTestsCount > criteria.MaxWeakTests {
+		reasons = append(reasons, fmt.Sprintf("weak_tests_count=%d exceeds max=%d", metrics.WeakTestsCount, criteria.MaxWeakTests))
+	}
+	if metrics.LinearizabilityViolations > 0 {
+		reasons = append(reasons, fmt.Sprintf("linearizability_violations=%d > 0", metrics.LinearizabilityViolations))
+	}
+	if metrics.TraceDivergences > 0 {
+		reasons = append(reasons, fmt.Sprintf("trace_divergences=%d > 0", metrics.TraceDivergences))
+	}
+	if metrics.ContractBreakages > criteria.MaxContractBreakages {
+		reasons = append(reasons, fmt.Sprintf("contract_breakages=%d exceeds max=%d", metrics.ContractBreakages, criteria.MaxContractBreakages))
+	}
+	if metrics.A11yViolations > criteria.MaxA11yViolations {
+		reasons = append(reasons, fmt.Sprintf("a11y_violations=%d exceeds max=%d", metrics.A11yViolations, criteria.MaxA11yViolations))
+	}
 	if criteria.MaxRegressionPct > 0 && metrics.BenchRegressionPct != nil && *metrics.BenchRegressionPct > criteria.MaxRegressionPct {
 		reasons = append(reasons, fmt.Sprintf("bench_regression=%.1f%% exceeds max=%.1f%%", *metrics.BenchRegressionPct, criteria.MaxRegressionPct))
 	}
