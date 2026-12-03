@@ -1,6 +1,6 @@
 ---
 name: arc-code
-version: 4.6.0
+version: 4.7.0
 description: Implement features, evidence-first bug repairs, refactors, APIs, and clean Web or native mobile/desktop UI (Android, HarmonyOS, iOS/macOS, Web) inside `write_scope`, gated by `gate.sh`. Triggers on 写代码, 实现功能, 修复报错, 根因修复, 重构, 前端页面, UI设计, 界面重构, 去AI味, Android开发, 安卓, 鸿蒙开发, HarmonyOS, ArkTS, SwiftUI, iOS开发.
 ---
 
@@ -27,4 +27,4 @@ Ship the smallest complete diff wired to the real entry point.
 
 ## Hard Gate
 
-Run `bash ~/.agents/skills/arc-code/scripts/gate.sh check --task <slug>` (pass `--frozen <contract>` when Wave 0 contracts are locked), `arc update --changed-only`, and `arc index flush --repo .` before handoff or completion. For UI changes, also pass `gate.sh` (`web-ui-a11y`) and verify rendered pages in a real browser across `375 / 768 / 1280` viewports (screenshots, zero horizontal overflow/overlap, and keyboard/interactive states via `agent-browser`, Playwright, or Chrome DevTools MCP).
+Run `bash ~/.agents/skills/arc-code/scripts/gate.sh check --task <slug>` (pass `--frozen <contract>` when Wave 0 contracts are locked), `arc update --changed-only`, and `arc index flush --repo .` before handoff or completion. For UI changes, also pass `gate.sh` (`web-ui-a11y`) and verify rendered pages in a real browser across `375 / 768 / 1280` viewports (screenshots, zero horizontal overflow/overlap, and keyboard/interactive states via `agent-browser`, Playwright, or Chrome DevTools MCP). Report completed changes per `../_shared/contract.md` §4 by **business capability (`新增功能` / `删除副作用` / `原有行为 -> 现在行为`) + exact `涉及文件` + runtime gate proof** (never a raw file-by-file code diff walkthrough).

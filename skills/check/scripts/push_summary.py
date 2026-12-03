@@ -435,11 +435,29 @@ def summarize_modified(item: dict[str, Any]) -> str:
     return f"+{item['added']} / -{item['deleted']} 行调整"
 
 
+def module_bucket(rel_path: str) -> str:
+    parts = Path(rel_path).parts
+    if len(parts) <= 1:
+        return "(root)"
+    if len(parts) >= 2 and parts[0] in {
+        "skills",
+        "tools",
+        "docs",
+        "internal",
+        "cmd",
+        "pkg",
+        "src",
+        "apps",
+    }:
+        return "/".join(parts[:2])
+    return parts[0]
+
+
 def render_markdown(data: dict[str, Any]) -> str:
     totals = data["totals"]
-    added_files = [f for f in data["files"] if f["status"] == "A"]
-    deleted_files = [f for f in data["files"] if f["status"] == "D"]
-    modified_files = [f for f in data["files"] if f["status"] not in {"A", "D"}]
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for item in data["files"]:
+        grouped.setdefault(module_bucket(item["path"]), []).append(item)
 
     range_desc = (
         f"`worktree` vs `{data['head_short']}`（未提交工作区预检）"
@@ -447,11 +465,11 @@ def render_markdown(data: dict[str, Any]) -> str:
         else f"`{data['base_label']}` `{data['base_short']}..{data['head_short']}`"
     )
     lines = [
-        "## Push 变更台账（预检：新增 / 删除 / 修改分表）",
+        "## Push 预检素材与业务语义三分表规范",
         "",
         f"- **Branch / Range**: `{data['branch']}` ({range_desc})",
         f"- **Push Remote**: {', '.join(f'`{r}`' for r in data['push_remotes']) or '未配置远端'}",
-        f"- **统计**: `{len(data['commits'])}` commits | `{totals['files']}` files (`+{totals['added_files']}` 新增 / `-{totals['deleted_files']}` 删除 / `~{totals['modified_files']}` 修改) | `+{totals['added_lines']} / -{totals['deleted_lines']}` lines",
+        f"- **底层变更规模**: `{len(data['commits'])}` commits | `{len(grouped)}` 个模块 | `{totals['files']}` files (`+{totals['added_files']}` 新增 / `-{totals['deleted_files']}` 删除 / `~{totals['modified_files']}` 修改)",
     ]
     if data["dirty_count"] and data["mode"] != "worktree":
         lines.append(
@@ -463,69 +481,59 @@ def render_markdown(data: dict[str, Any]) -> str:
     lines.extend(
         [
             "",
-            f"### 1. 新增（Added，{len(added_files)}）",
-            "",
-            "| 模块 / 文件路径 | 新增行数 | 增加了什么 | 验证依据 |",
-            "|---|---|---|---|",
+            "### 底层变更素材（按模块分组，供 AI 核对不漏项，严禁按文件名/行数机械照抄给用户）",
         ]
     )
-    if not added_files:
-        lines.append("| — | +0 | 本次无新增文件 | — |")
+    if not grouped:
+        lines.append("- （无文件变更）")
     else:
-        for item in added_files:
-            line_cell = "binary" if item["added"] is None else f"+{item['added']}"
-            desc = summarize_side("A", "added", item["added"], item["added_cues"], None)
-            lines.append(
-                f"| `{md_escape(item['path'])}` | {line_cell} | {desc} | 待补充验证证据 |"
-            )
+        for mod, items in sorted(grouped.items()):
+            lines.append(f"- **{mod}**（{len(items)} 项）：")
+            for item in items:
+                path_label = (
+                    f"`{md_escape(item['old_path'])}` -> `{md_escape(item['path'])}`"
+                    if item["old_path"]
+                    else f"`{md_escape(item['path'])}`"
+                )
+                if item["status"] == "A":
+                    cue = summarize_side(
+                        "A", "added", item["added"], item["added_cues"], None
+                    )
+                    lines.append(f"  - [新增] {path_label}：{cue}")
+                elif item["status"] == "D":
+                    cue = (
+                        "；".join(f"`{md_escape(c)}`" for c in item["deleted_cues"])
+                        or "整文件移除"
+                    )
+                    lines.append(f"  - [删除] {path_label}：{cue}")
+                else:
+                    cue = summarize_modified(item)
+                    lines.append(f"  - [修改] {path_label}：{cue}")
 
     lines.extend(
         [
             "",
-            f"### 2. 删除（Deleted，{len(deleted_files)}）",
+            "### 面向用户的输出模板（AI 必须按业务功能与业务副作用聚合行，并在每行附带涉及文件路径，严禁按代码文件逐行拆成流水账）",
             "",
-            "| 模块 / 文件路径 | 删除行数 | 删除了什么 | 去向（归并至 X / 冗余清理 / 下线） | 验证依据 |",
-            "|---|---|---|---|---|",
-        ]
-    )
-    if not deleted_files:
-        lines.append(
-            "| — | -0 | 本次无整文件删除（如有被精简/下线的规则或函数请在此单列） | — | — |"
-        )
-    else:
-        for item in deleted_files:
-            line_cell = "binary" if item["deleted"] is None else f"-{item['deleted']}"
-            desc = (
-                "；".join(f"`{md_escape(c)}`" for c in item["deleted_cues"])
-                or "整文件移除"
-            )
-            lines.append(
-                f"| `{md_escape(item['path'])}` | {line_cell} | {desc} | 需标明去向 | 待补充验证证据 |"
-            )
-
-    lines.extend(
-        [
+            "#### 1. 新增功能（Added — 按业务能力总结）",
             "",
-            f"### 3. 修改（Modified，{len(modified_files)}）",
-            "",
-            "| 模块 / 文件路径 | 变更 (+行/-行) | 修改了什么（新增点 / 调整点） | 验证依据 |",
+            "| 新增业务功能 | 解决什么问题 / 业务效果 | 涉及文件 | 验证结论 |",
             "|---|---|---|---|",
+            "| <按业务能力合并填写，勿按文件名逐行拆散> | <用户/业务可感知的新增效果> | <对应新增/改动文件路径> | <实测验证结果> |",
+            "",
+            "#### 2. 删除与收敛（Deleted — 重点说明业务副作用）",
+            "",
+            "| 移除的功能 / 旧行为 | 副作用与影响面（谁受影响 / 兼容性 / 行为变化） | 涉及文件 | 替代与验证 |",
+            "|---|---|---|---|",
+            "| <被删除的业务能力、旧规则或旧入口> | <说明对调用方、历史数据、使用习惯的副作用与风险边界> | <对应删除/改动文件路径> | <替代方案、兜底与验证> |",
+            "",
+            "#### 3. 修改调整（Modified — 按原有行为 -> 现在行为总结）",
+            "",
+            "| 修改的业务功能 | 原有行为 -> 现在行为（业务差异与影响） | 涉及文件 | 验证结论 |",
+            "|---|---|---|---|",
+            "| <被调整的既有业务能力> | <改动前业务表现 -> 改动后业务表现及兼容边界> | <对应修改文件路径> | <实测验证结果> |",
         ]
     )
-    if not modified_files:
-        lines.append("| — | +0/-0 | 本次无修改文件 | — |")
-    else:
-        for item in modified_files:
-            path_cell = (
-                f"`{md_escape(item['old_path'])}` -> `{md_escape(item['path'])}`"
-                if item["old_path"]
-                else f"`{md_escape(item['path'])}`"
-            )
-            change_cell = format_change_cell(
-                item["label"], item["added"], item["deleted"]
-            )
-            desc = summarize_modified(item)
-            lines.append(f"| {path_cell} | {change_cell} | {desc} | 待补充验证证据 |")
 
     return "\n".join(lines) + "\n"
 

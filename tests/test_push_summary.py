@@ -59,12 +59,17 @@ def test_push_summary_emits_three_separate_tables_with_utf8_paths(
     )
     assert res_md.returncode == 0, res_md.stderr
     out = res_md.stdout
-    assert "### 1. 新增（Added，1）" in out
-    assert "### 2. 删除（Deleted，1）" in out
-    assert "### 3. 修改（Modified，2）" in out
-    assert "`中文新增.md`" in out
-    assert "`remove_me.md`" in out
-    assert "`rename_old.txt` -> `rename_new.txt`" in out
+    assert "### 底层变更素材（按模块分组" in out
+    assert "#### 1. 新增功能（Added — 按业务能力总结）" in out
+    assert "#### 2. 删除与收敛（Deleted — 重点说明业务副作用）" in out
+    assert "#### 3. 修改调整（Modified — 按原有行为 -> 现在行为总结）" in out
+    assert "| 新增业务功能 |" in out
+    assert "| 涉及文件 |" in out
+    assert "副作用与影响面" in out
+    assert "原有行为 -> 现在行为" in out
+    assert "[新增] `中文新增.md`" in out
+    assert "[删除] `remove_me.md`" in out
+    assert "[修改] `rename_old.txt` -> `rename_new.txt`" in out
 
     res_json = subprocess.run(
         [

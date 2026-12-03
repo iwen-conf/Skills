@@ -156,8 +156,9 @@ def build_template(kind: str, title: str, domain: str, repo: Path) -> str:
             "| 候选库 | License | 活跃度 / CVE (`github_health.py`) | 选型结论与退出成本 |\n"
             "|---|---|---|---|\n"
             "| <候选库> | <License> | <实测输出> | <采用/放弃与理由> |\n\n"
-            "## 风险与最脆弱假设\n"
-            "- 假设 `<X>`；若 `<X>` 不成立，则 `<Y>`。\n"
+            "## 风险、删除副作用与最脆弱假设\n"
+            "- **删除/收敛副作用（如有）**：<若移除旧能力/旧配置，说明受影响方、兼容边界与涉及文件>\n"
+            "- **最脆弱假设**：假设 `<X>`；若 `<X>` 不成立，则 `<Y>`。\n"
         )
     if kind == "closure":
         return (
@@ -314,12 +315,13 @@ def build_template(kind: str, title: str, domain: str, repo: Path) -> str:
             "| [ ] | T01-FE-01 | 前端 | P1 | D1（复用组件） | `<frontend paths>` | T01-BE-01 契约就绪 | `<frontend test cmd>` |\n\n"
             "## 切片规格\n\n"
             "### T01-BE-01 <可验证后端结果>\n"
-            "- **目标与范围**：<具体行为、影响文件/符号/路由/表及空/错态>\n"
+            "- **业务目标与行为差异**：<原有行为 -> 目标行为、空/错态及涉及文件/符号/路由/表>\n"
+            "- **删除/收敛副作用（如有）**：<若移除旧逻辑，说明受影响方与兼容兜底>\n"
             "- **<Context-Queries>**：`arc idx search <symbol> --format ai-md`\n"
             "- **不要做**：禁止兼容垫片、吞错兜底、修改 `write_scope` 外文件或改弱断言。\n"
             "- **验收标准**：<可执行命令与预期结果>\n\n"
             "### T01-FE-01 <可验证前端结果>\n"
-            "- **目标与范围**：<页面/交互/状态展示，链接同一 API 契约>\n"
+            "- **业务目标与行为差异**：<页面/交互/状态展示变化及涉及文件，链接同一 API 契约>\n"
             "- **<Context-Queries>**：`arc idx files <page> --format ai-md`\n"
             "- **不要做**：禁止手写 `fetch`/`useEffect` 拉取数据、静态 `div onClick` 或伪造兜底数据。\n"
             "- **验收标准**：<可执行命令 + 375/768/1280 视口截图验证>\n"

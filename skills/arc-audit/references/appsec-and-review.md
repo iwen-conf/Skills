@@ -54,7 +54,8 @@ Check every touched surface against these high-yield defect classes:
 1. **API Design Review (`endpoint x surface` Matrix)**:
    - Audit every endpoint across 7 columns: *Method & Status*, *JSON Missing/`null`/Empty & Bounds*, *AuthZ & Ownership*, *Resource/Batch Limits*, *Upload Lifecycle*, *Idempotency & Concurrency*, *Backward Compatibility*. Mark each cell `checked`, `N/A (reason)`, or `unverified`.
    - Never classify naming preferences or custom error envelopes as RFC violations.
-2. **Diff Public-Symbol Impact Check**:
+2. **Diff Public-Symbol & Deletion Side-Effect Review**:
+   - Frame every review finding around **business impact & side effects** (`原有保障 -> 破坏/删除后产生的业务副作用`), citing exact **`涉及文件 (file:line)`** and minimal remedy — never nitpicky code-mechanics prose detached from user/data/caller impact.
    - For every modified/removed/renamed public symbol (exported func/type, route, JSON tag, DB column, config key, event), verify all 8 `arc idx` impact surfaces (`../../_shared/handoff.md` §1). Any remaining caller outside the diff referencing a removed/changed symbol is a `HIGH` (`confirmed`) finding.
 3. **Over-Engineering & Code-Rot Net-Reduction Ledger (`code-rot` Family G)**:
    - Tag avoidable complexity on one line per finding: `file:line: <tag> <what>. <minimal replacement>.` using tags:

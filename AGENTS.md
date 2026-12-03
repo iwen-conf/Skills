@@ -27,4 +27,4 @@ Applies identically to **Claude Code**, **Codex**, **Grok Build**, and **Gemini 
 - **Switching Agents Mid-Task**: Run `arc update --changed-only` and `arc-wave handoff --task <ID> --agent <name> --note "..."` so the next agent inherits exact `HEAD`, `write_scope`, and gate logs.
 - **Anti-Self-Grading**: Prefer a different agent family for `arc-verify` / `arc-audit` than the `arc-code` author.
 - **Done Definition**: `gate.sh check` PASS + `arc index flush --repo .` + revision-bound `arc task complete --id <ID> --expected-version <N>`.
-- **Push Gate**: Before any `git push`, run `check` (`python3 ~/.agents/skills/check/scripts/push_summary.py --repo .`) and present three separate Markdown tables: **新增（Added）**, **删除（Deleted & 去向）**, and **修改（Modified）**.
+- **Push Gate**: Before any `git push`, run `check` (`python3 ~/.agents/skills/check/scripts/push_summary.py --repo .`) and synthesize changes **by business capability and side effects** with exact `涉及文件` paths per row (never 1-row-per-file code dumps) into three separate Markdown tables: **新增功能（Added）**, **删除与收敛（Deleted — 重点说明业务副作用）**, and **修改调整（Modified — 原有行为 -> 现在行为）**.

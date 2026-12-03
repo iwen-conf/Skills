@@ -2,9 +2,9 @@
 
 ## 2026-12-03 — Pre-Push 3-Table Ledger, Lean Arc Docs Standard & P0–P2 Capability Restoration
 
-- **Pre-Push 3-Table Ledger (`check` v2.3.0 & `push_summary.py`)**:
-  - Added stdlib `skills/check/scripts/push_summary.py` (`-z` NUL parsing, unescaped UTF-8 Chinese paths, `--worktree` / auto-worktree preview, local-branch self-compare guard) emitting **3 separate Markdown tables** (`1. 新增`, `2. 删除（含去向）`, `3. 修改`) prior to `git push`.
-  - Updated `skills/check/SKILL.md` (with English/Chinese push triggers), `skills/_shared/contract.md`, `AGENTS.md`, and all 4 host adapters (`hosts/{CLAUDE,CODEX,GEMINI,GROK}.md`).
+- **Pre-Push 3-Table Ledger & Cross-Skill Business-Semantic Synthesis (`check` v2.5.0, `arc-plan` v4.4.0, `arc-code` v4.7.0, `arc-verify` v8.5.0, `arc-audit` v4.9.0, `lazycat` v2.2.0)**:
+  - Unified all 6 skills, `skills/_shared/contract.md`, `skills/_shared/debugging.md`, `AGENTS.md`, `hosts/{CLAUDE,CODEX,GEMINI,GROK}.md`, and `docs_scaffold.py` templates around business-capability synthesis, explicit deletion side-effect reporting, `原有行为 -> 现在行为` deltas, and exact `涉及文件` path traceability per row across pushes, PRs, releases, plans, audits, and test reports.
+  - Added stdlib `skills/check/scripts/push_summary.py` (`-z` NUL parsing, unescaped UTF-8 Chinese paths, `--worktree` / auto-worktree preview, local-branch self-compare guard) emitting module-grouped diff evidence + the 3-table business template (`新增功能`, `删除与收敛（副作用）`, `修改调整`, each with `涉及文件`).
 - **Lean On-Demand `docs/` Standard & Scaffolder (`arc-plan` v4.3.0 & `docs_scaffold.py`)**:
   - Added `skills/arc-plan/references/docs-standard.md` and `skills/arc-plan/scripts/docs_scaffold.py` (`init` / `check`): 6 core on-demand categories (`00/01/02/03/07/10`, brownfield `00`–`11` compatible), single-file `03-执行任务/NN-任务名.md` with BE/FE separation, R1–R20 `*.closure.yaml` schema (passing `check_closure.py` with 0 errors/warnings), strict `--domain` check on non-ASCII closure titles, and intra-`docs/` link validation.
   - Added `docs/README.md` and indexed legacy task entries in `docs/03-执行任务/README.md`.
