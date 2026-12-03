@@ -1,0 +1,65 @@
+# AppSec Threat Model, Disproof Gate & Code-Rot Review Playbook
+
+On-demand read-only audit manual for `arc-audit` covering security reviews, PR/diff audits, API design reviews, and quantifiable over-engineering / code-rot health checks.
+
+---
+
+## 1. Asset-First Inventory & Sensitive Data Yield (`先盘资产，再深挖`)
+
+Never jump straight to line-by-line nits or theoretical CVEs without mapping the attack surface first:
+
+1. **Prioritize High-Yield Targets**: Obtainable credentials and multi-row sensitive data outrank theoretical RCE/CVE counts. Inspect **config/secrets/debug/pprof surfaces** and **edge modules** (internal admin panels, webhook receivers, legacy/half-finished routes, third-party bridges) *before* well-tested core happy paths.
+2. **Minimum Asset Table** (discover via `arc idx skeleton`, `arc idx ast`, `arc idx search --prod-only`):
+   - **HTTP / RPC / WebSocket**: method, path, auth middleware, role/tenant scope, handler `file:line`.
+   - **Admin / Ops / Cron / MQ**: privileged actions, trust boundary, producer authentication.
+   - **Data Stores & Uploads**: tables/buckets containing sensitive columns, signed-URL/ACL rules.
+   - **Payments / Quotas / Identity**: login/OTP/reset/OAuth/JWT, order/wallet/coupon amount source of truth.
+3. **Sensitive Data Classification**: Tag exposed data (`PII` phone/email/ID, `AUTH` tokens/hashes/keys, `PAY` orders/wallets/refunds, `BIZ` unpaid/internal pricing, `SECRET` DSN/cloud/webhook keys) and yield (`L0` none -> `L3` bulk credentials/PII/financial loss).
+
+---
+
+## 2. Disproof Gate & Verdict Taxonomy (`先反证，零误报`)
+
+A scanner hit, missing header, or suspicious hunk is a **hypothesis**, never a confirmed finding. Before reporting any issue, attempt to **disprove** it by reading inherited middleware, router groups, gateway configs, schema constraints, and callers:
+
+| Verdict | Strict Qualification Criteria |
+|---|---|
+| `confirmed` | Complete entry -> sink trace citing exact `file:line` **AND** disproof attempt failed (reachable by attacker/unprivileged caller with concrete impact). |
+| `likely` | Entry -> sink mostly verified, with one dynamic/runtime hop (`dynamic — confirm at runtime`) that static code alone cannot settle. |
+| `design-defect` | Contract/OpenAPI/spec contradicts an applicable rule or itself (e.g., `204 No Content` specifying a response body) with counterexample. |
+| `specification-gap` | Required business/security rule, limit, or error behavior is undefined or ambiguous — name decision owner; never invent rules. |
+| `evidence-gap` / `manual-gap` | Decisive control lives outside repo (reverse proxy, WAF, IAM, cloud bucket, deployed env) or scanner was unavailable — state exact owner verification step. |
+| `false-positive` | Disproof succeeded (already blocked by upstream middleware/type/DB constraint) — do not pad the report. |
+
+**Discipline**: A missing HTTP header, cookie flag, or rate-limit decorator is **not** a standalone high-severity finding unless paired with an accepted invalid request, cross-principal impact, assurance downgrade, or credential disclosure. Always state **both sides** of a boundary disagreement (e.g., proxy path normalization vs app router).
+
+---
+
+## 3. High-Risk Business & Infrastructure Attack Matrix
+
+Check every touched surface against these high-yield defect classes:
+
+| Domain | High-Yield Failure Patterns to Probe | Minimum Proof Required |
+|---|---|---|
+| **Money & State (`0元购` / TOCTOU)** | Client-supplied `price`/`amount`/`discount`/`quantity` trusted by server (`C31`); non-atomic coupon/quota/balance checks; concurrent webhook-paid vs user-cancel or parallel withdrawal races without `WHERE status = ?` CAS / row lock. | DTO -> handler -> DB write trace showing untrusted field or missing atomic guard |
+| **AuthN / AuthZ / Multi-Tenant IDOR** | Missing object-ownership / `tenant_id` predicate on read/update/delete; role/scope checked on primary endpoint but bypassed on **cache, search index, export, batch endpoint, or async worker**; brute-forceable SMS/OTP/login without per-identity + per-IP throttling (`C6`/`C30`); hardcoded backdoors (`C29`). | Two-principal / two-tenant path through the same handler or data copy |
+| **Webhooks, Protocols & SSRF** | Webhook lacking HMAC verification, raw-body check, or timestamp replay window; SSRF via user URLs reaching cloud metadata (`169.254.169.254`) or internal services; gRPC/GraphQL missing per-item authz in batches/streams; MQ ack before DB commit; upload trusting client MIME/extension or path traversal. | Handler path + attacker-controlled payload/URL reaching sink |
+| **Supply Chain & CI** | `pull_request_target` executing untrusted PR code; shell expression injection (`${{ github.event... }}`) in CI commands; mutable unpinned actions/scripts; secrets leaking into build context or artifacts. | Exact workflow/manifest line + untrusted input reaching privileged step |
+| **AI / LLM / MCP Agents** | Indirect prompt injection from retrieved Markdown/issues/web/RAG overriding policy; tool-argument injection into shell/SQL/file sinks; cross-tenant memory bleed; MCP confused-deputy execution without approval bound to the final action. | Concrete untrusted content -> unintended tool call or data disclosure |
+
+---
+
+## 4. API Design Review & Quantifiable Code-Rot Ledger
+
+1. **API Design Review (`endpoint x surface` Matrix)**:
+   - Audit every endpoint across 7 columns: *Method & Status*, *JSON Missing/`null`/Empty & Bounds*, *AuthZ & Ownership*, *Resource/Batch Limits*, *Upload Lifecycle*, *Idempotency & Concurrency*, *Backward Compatibility*. Mark each cell `checked`, `N/A (reason)`, or `unverified`.
+   - Never classify naming preferences or custom error envelopes as RFC violations.
+2. **Diff Public-Symbol Impact Check**:
+   - For every modified/removed/renamed public symbol (exported func/type, route, JSON tag, DB column, config key, event), verify all 8 `arc idx` impact surfaces (`../../_shared/handoff.md` §1). Any remaining caller outside the diff referencing a removed/changed symbol is a `HIGH` (`confirmed`) finding.
+3. **Over-Engineering & Code-Rot Net-Reduction Ledger (`code-rot` Family G)**:
+   - Tag avoidable complexity on one line per finding: `file:line: <tag> <what>. <minimal replacement>.` using tags:
+     - `yagni` — interface with 1 implementation, factory with 1 product, or pass-through wrapper with 1 caller (unless required by an architectural boundary/test seam)
+     - `stdlib` — hand-rolled helper duplicating standard library (`slices`, `maps`, `strings`, `time`, etc.)
+     - `native` — third-party dependency duplicating a built-in browser/CSS/DB/SDK feature
+     - `delete` / `shrink` — unread flags/options, orphaned imports/helpers, or verbose indirection replaceable with direct logic
+   - Close health/debt reviews with a concrete reduction estimate: `net: -<N> lines, -<M> deps possible` plus a coverage table listing unchecked scope (never claim "safe" — state `"no findings in checked scope"`).

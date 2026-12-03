@@ -1,6 +1,11 @@
 # Go Explicit Architecture, Composition & Engineering Standards (`iwen-example` Baseline)
 
-Applied by `arc-plan`, `arc-code`, and `arc-audit` on all Go (`*.go`, `go.mod`) repositories. Anchored on **`iwen-example` Explicit Architecture**, **Go Composition Over Inheritance (`组合大于继承`)**, **Zero Dynamic Typing (`严禁 any / interface{}`)**, and mature Go standards (Effective Go, Google Go Style Decisions, Uber Go Style Guide).
+Applied by `arc-plan`, `arc-code`, and `arc-audit` on Go (`*.go`, `go.mod`) repositories. Anchored on **`iwen-example` Explicit Architecture**, **Go Composition Over Inheritance (`组合大于继承`)**, **Zero Dynamic Typing (`严禁 any / interface{}`)**, and mature Go standards (Effective Go, Google Go Style Decisions, Uber Go Style Guide).
+
+## 0. Scope & Legacy Boundary (`适用边界`)
+
+- **Greenfield Go Services, `iwen-example` Repos & Repos Using 3-Part Comments**: Enforce §§1–5 in full (plural explicit architecture, `dto/responses` `Base` struct literals, zero `any`/`interface{}`, `.go <= 1200` lines, and 4-tier `// 请求体` / `// 响应体` comments — enforced by `gate.sh check`).
+- **External Third-Party / Open-Source Go Repositories**: Preserve the repository's existing package layout, public error/DTO interfaces, and idiomatic English GoDoc (`// FuncName ...`) instead of forcing `iwen-example` directories or Chinese `// 请求体` headers (`gate.sh` auto-detects external Go repos and checks standard GoDoc on exported functions/tests). Still enforce strong typing where signatures allow, `errors.Is`/`errors.As`, bounded goroutines, `TxManager`/SQL CAS safety, and thorough tests.
 
 ## 1. Explicit Architecture & Project Structure (`iwen-example` Baseline)
 

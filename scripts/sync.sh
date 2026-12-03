@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Zero-venv installer & verifier for the 6-skill architecture across Claude Code, Codex, and Grok Build.
+# Zero-venv installer & verifier for the 6-skill architecture across Claude Code, Codex, Grok Build, Gemini CLI, and Cursor.
 # Installs ONLY the 6 core skills (+ agent-browser / lanhu-design if present on machine) and archives
 # all retired/redundant skills safely into ~/.agents/skills-backup-<timestamp>.
 set -euo pipefail
@@ -42,6 +42,10 @@ def build_inline_bundle(src_dir: Path, name: str, managed: set[str]) -> str:
         chunks.append((root / "skills" / "_shared" / "web-frontend.md").read_text(encoding="utf-8").rstrip())
     if name == "check":
         chunks.append((root / "skills" / "_shared" / "cnb.md").read_text(encoding="utf-8").rstrip())
+    if name == "arc-plan":
+        docs_std = src_dir / "references" / "docs-standard.md"
+        if docs_std.is_file():
+            chunks.append(docs_std.read_text(encoding="utf-8").rstrip())
     if name == "arc-verify":
         catalog = src_dir / "references" / "code-testing-catalog.md"
         if catalog.is_file():
@@ -126,6 +130,20 @@ for shared_doc in (
     if not (root / "skills" / "_shared" / shared_doc).is_file():
         errors.append(f"missing shared spec: skills/_shared/{shared_doc}")
 
+md_link_re = re.compile(r"\[[^\]]*\]\((\.\.?/[A-Za-z0-9_./-]+|(?:scripts|references)/[A-Za-z0-9_./-]+|~/.agents/skills/[A-Za-z0-9_./-]+)(?:#[^)]*)?\)")
+shared_tick_re = re.compile(r"`((?:\.\./)+_shared/[A-Za-z0-9_./-]+|~/.agents/skills/[A-Za-z0-9_./-]+)`")
+for aux_md in sorted([*root.glob("skills/*/references/*.md"), *root.glob("skills/_shared/*.md")]):
+    in_fence = False
+    for raw_line in aux_md.read_text(encoding="utf-8").splitlines():
+        if raw_line.lstrip().startswith(("```", "~~~")):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        for ref in set(md_link_re.findall(raw_line)) | set(shared_tick_re.findall(raw_line)):
+            if not check_ref(aux_md.parent, ref):
+                errors.append(f"{aux_md.relative_to(root)}: broken reference '{ref}'")
+
 for sc in (
     "scripts/sync.sh",
     "scripts/install_arc.sh",
@@ -133,7 +151,9 @@ for sc in (
     "skills/arc-code/scripts/gate.sh",
     "skills/arc-audit/scripts/security-scan.py",
     "skills/arc-plan/scripts/check_closure.py",
+    "skills/arc-plan/scripts/docs_scaffold.py",
     "skills/arc-plan/scripts/github_health.py",
+    "skills/check/scripts/push_summary.py",
     "tools/arc/smoke.sh",
 ):
     sp = root / sc
@@ -201,7 +221,7 @@ if pool.is_dir():
 if errors:
     print("\n".join(f"FAIL: {e}" for e in errors), file=sys.stderr)
     sys.exit(1)
-print(f"OK: validated 6 lean skills, openai.yaml bounds, 11 shared stack specs, 8 scripts, host mounts, and {extra_checked} linked agent roots.")
+print(f"OK: validated 6 lean skills, openai.yaml bounds, 11 shared stack specs, 10 scripts, host mounts, and {extra_checked} linked agent roots.")
 PY
 }
 
@@ -221,7 +241,9 @@ chmod +x \
   "$ROOT/skills/arc-code/scripts/gate.sh" \
   "$ROOT/skills/arc-audit/scripts/security-scan.py" \
   "$ROOT/skills/arc-plan/scripts/check_closure.py" \
+  "$ROOT/skills/arc-plan/scripts/docs_scaffold.py" \
   "$ROOT/skills/arc-plan/scripts/github_health.py" \
+  "$ROOT/skills/check/scripts/push_summary.py" \
   "$ROOT/tools/arc/smoke.sh"
 
 python3 - "$ROOT" "$PROFILES" "$PRUNE_EXTRA" <<'PY'
@@ -256,6 +278,10 @@ def build_inline_bundle(src_dir: Path, name: str) -> str:
         chunks.append((root / "skills" / "_shared" / "web-frontend.md").read_text(encoding="utf-8").rstrip())
     if name == "check":
         chunks.append((root / "skills" / "_shared" / "cnb.md").read_text(encoding="utf-8").rstrip())
+    if name == "arc-plan":
+        docs_std = src_dir / "references" / "docs-standard.md"
+        if docs_std.is_file():
+            chunks.append(docs_std.read_text(encoding="utf-8").rstrip())
     if name == "arc-verify":
         catalog = src_dir / "references" / "code-testing-catalog.md"
         if catalog.is_file():
@@ -283,8 +309,10 @@ def force_symlink(src: Path, dst: Path) -> None:
     dst.symlink_to(src)
 
 
-def should_archive(entry: Path, allowed: set[str]) -> bool:
+def should_archive(entry: Path, allowed: set[str], stale_ext: set[str] | None = None) -> bool:
     if entry.name.startswith("arc:") or (entry.is_symlink() and not entry.exists()):
+        return True
+    if stale_ext and entry.name in stale_ext:
         return True
     return prune_extra and entry.name not in allowed
 
@@ -311,6 +339,7 @@ active_ext = sorted(
     name for name in allowed_ext
     if (pool / name / "SKILL.md").is_file()
 )
+stale_ext = allowed_ext - set(active_ext)
 all_active = [*profiles["skills"], *active_ext]
 
 # 4. Sync configured hosts cleanly
@@ -328,7 +357,7 @@ for host, hspec in profiles["hosts"].items():
     for entry in sorted(hroot.iterdir()):
         if entry.name.startswith(".") or entry.name in ignore:
             continue
-        if should_archive(entry, set(all_active) | {"_shared"}):
+        if should_archive(entry, set(all_active) | {"_shared"}, stale_ext):
             move_to_backup(entry, host)
 
     force_symlink(pool / "_shared", hroot / "_shared")
@@ -378,7 +407,7 @@ for eroot in sorted(extra_roots):
     for entry in sorted(eroot.iterdir()):
         if entry.name.startswith("."):
             continue
-        if should_archive(entry, set(all_active) | {"_shared"}):
+        if should_archive(entry, set(all_active) | {"_shared"}, stale_ext):
             move_to_backup(entry, bucket)
     force_symlink(pool / "_shared", eroot / "_shared")
     for name in all_active:

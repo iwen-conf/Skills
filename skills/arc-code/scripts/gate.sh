@@ -14,7 +14,7 @@ usage() {
   cat <<'EOF'
 usage: gate.sh start [--task <slug>] [--force]
        gate.sh red [--task <slug>] [--allow <path>]... -- <test command> [args...]
-       gate.sh check [--task <slug>] [--max-files N] [--strict] [--scope <file>] [--require-red]
+       gate.sh check [--task <slug>] [--max-files N] [--strict] [--scope <file>] [--frozen <glob>]... [--require-red]
 
 start   Record HEAD, `git status` entries and content hashes of files that are already dirty
         or untracked into .arc/artifacts/<slug>/baseline.json. Refuses to overwrite an
@@ -39,6 +39,7 @@ check   Check the change set since the baseline: placeholders, suppressions, go-
 --strict         run the full test suite of every detected stack
 --scope <file>   one glob per line, # comments allowed; * also matches /, a trailing /
                  or a bare directory matches everything below it
+--frozen <glob>  check only: repeatable path/glob of Wave 0 frozen contracts that must not change
 --allow <path>   red only: non-test file that may change before the first red (repeatable)
 --require-red    fail unless a red record failed on an assertion and every recorded red
                  command now passes; red records are re-run whenever they exist
@@ -476,7 +477,42 @@ def path_added_lines(root, base, files, blobdir, untracked, path):
     return added_lines(git(root, ["diff"] + DIFF_OPTS + [base, "--", path]))
 
 
-def check_go_added_comments(path, label, all_lines, added_nums):
+def is_iwen_go_repo(root):
+    if os.path.isdir(os.path.join(root, "internal", "interface", "restful")) or os.path.isdir(
+        os.path.join(root, "internal", "usecase")
+    ):
+        return True
+    all_files = zsplit(git(root, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"]))
+    req_marker = "请求体".encode("utf-8")
+    go_candidates = []
+    for rel_p in all_files:
+        norm = rel_p.replace("\\", "/")
+        if "/vendor/" in ("/" + norm):
+            continue
+        if norm == "go.mod" or norm.endswith("/go.mod"):
+            full_gm = os.path.join(root, rel_p)
+            if os.path.isfile(full_gm):
+                try:
+                    with open(full_gm, "rb") as fh:
+                        if b"iwen" in fh.read(4096).lower():
+                            return True
+                except OSError:
+                    pass
+        elif norm.endswith(".go") or norm in ("AGENTS.md", "CLAUDE.md"):
+            go_candidates.append(rel_p)
+    for rel_p in go_candidates:
+        full_p = os.path.join(root, rel_p)
+        if os.path.isfile(full_p):
+            try:
+                with open(full_p, "rb") as fh:
+                    if req_marker in fh.read(524288):
+                        return True
+            except OSError:
+                pass
+    return False
+
+
+def check_go_added_comments(path, label, all_lines, added_nums, iwen_style=True):
     hits = []
     norm = "/" + path.replace("\\", "/").lower()
     is_test = norm.endswith("_test.go")
@@ -513,6 +549,11 @@ def check_go_added_comments(path, label, all_lines, added_nums):
             has_test_doc = any(re.match(r"^//\s*" + re.escape(fn_name) + r"\s+\S+", c) for c in comments)
             if not has_test_doc:
                 hits.append("%s:%d: test %s missing '// %s <函数功能>' comment" % (label, lineno, fn_name, fn_name))
+        elif not iwen_style:
+            if fn_name[0].isupper():
+                has_doc = any(re.match(r"^//\s*" + re.escape(fn_name) + r"\s+\S+", c) for c in comments)
+                if not has_doc:
+                    hits.append("%s:%d: exported func %s missing GoDoc '// %s <summary>' comment" % (label, lineno, fn_name, fn_name))
         elif is_non_ctrl_gin:
             has_mw_doc = any(re.match(r"^//\s*" + re.escape(fn_name) + r"\s+\S+", c) for c in comments)
             if not has_mw_doc:
@@ -710,6 +751,7 @@ def analyze(root, base, baseline, outdir):
     changed = changeset(root, base, files, untracked)
     write_list(os.path.join(outdir, "changed"), changed)
     found = {"placeholders": [], "suppressions": [], "go_file_lines": [], "go_comments": [], "web_ui_a11y": []}
+    iwen_style = None
     for path in changed:
         full = os.path.join(root, path)
         if os.path.islink(full) or not os.path.isfile(full) or path.lower().endswith(DOCS):
@@ -733,8 +775,10 @@ def analyze(root, base, baseline, outdir):
             line_count = raw_all.count(b"\n") + (1 if raw_all and not raw_all.endswith(b"\n") else 0)
             if line_count > MAX_GO_LINES:
                 found["go_file_lines"].append("%s: %d lines (exceeds %d-line Go file limit)" % (label, line_count, MAX_GO_LINES))
+            if iwen_style is None:
+                iwen_style = is_iwen_go_repo(root)
             all_lines = raw_all.decode("utf-8", "replace").splitlines()
-            found["go_comments"].extend(check_go_added_comments(path, label, all_lines, added_nums))
+            found["go_comments"].extend(check_go_added_comments(path, label, all_lines, added_nums, iwen_style))
             go_code_lines = strip_go_comments_and_strings(all_lines)
             go_type_blocks = go_type_block_lines(go_code_lines)
         elif ext in TS or ext in JSX_UI_EXTS or ext in CSS_STYLE_EXTS:
@@ -1739,22 +1783,58 @@ load_scope() {
   done <"$SCOPE_FILE"
 }
 
+matches_glob() {
+  local p=$1 g=${2#./} g_root
+  case $g in */) g=$g* ;; esac
+  # Globs must stay unquoted so they match as patterns.
+  # shellcheck disable=SC2254
+  case $p in $g | $g/*) return 0 ;; esac
+  case $g in
+    \*\*/?*)
+      g_root=${g#\*\*/}
+      # shellcheck disable=SC2254
+      case $p in $g_root) return 0 ;; esac
+      ;;
+  esac
+  return 1
+}
+
 in_scope() {
-  local g g_root
+  local g
   for g in ${SCOPE_GLOBS[@]+"${SCOPE_GLOBS[@]}"}; do
-    case $g in */) g=$g* ;; esac
-    # Scope globs must stay unquoted so they match as patterns.
-    # shellcheck disable=SC2254
-    case $1 in $g | $g/*) return 0 ;; esac
-    case $g in
-      \*\*/?*)
-        g_root=${g#\*\*/}
-        # shellcheck disable=SC2254
-        case $1 in $g_root) return 0 ;; esac
-        ;;
-    esac
+    if matches_glob "$1" "$g"; then return 0; fi
   done
   return 1
+}
+
+check_frozen() {
+  local f g joined= i=0
+  [ ${#FROZEN[@]} -gt 0 ] || return 0
+  FROZEN_HITS=()
+  for f in ${CHANGED[@]+"${CHANGED[@]}"}; do
+    for g in "${FROZEN[@]}"; do
+      if matches_glob "$f" "$g"; then
+        FROZEN_HITS+=("$f")
+        break
+      fi
+    done
+  done
+  if [ ${#FROZEN_HITS[@]} -gt 0 ]; then
+    for f in "${FROZEN_HITS[@]}"; do
+      i=$((i + 1))
+      if [ $i -gt $SHOW_MAX ]; then
+        joined="$joined, +$((${#FROZEN_HITS[@]} - SHOW_MAX)) more"
+        break
+      fi
+      if [ -z "$joined" ]; then joined=$f; else joined="$joined, $f"; fi
+    done
+    emit frozen FAIL "touched frozen contract: $joined"
+    if [ ${#FROZEN_HITS[@]} -gt $SHOW_MAX ]; then
+      for f in "${FROZEN_HITS[@]}"; do rec "  $f"; done
+    fi
+  else
+    emit frozen PASS
+  fi
 }
 
 check_scope() {
@@ -1791,7 +1871,13 @@ check_scope() {
 }
 
 write_report() {
-  local dir=$ARTDIR/reports stamp i=1 f
+  local dir=$ARTDIR/reports stamp i=1 f frozen_spec=none
+  if [ ${#FROZEN[@]} -gt 0 ]; then
+    frozen_spec=
+    for f in "${FROZEN[@]}"; do
+      if [ -z "$frozen_spec" ]; then frozen_spec=$f; else frozen_spec="$frozen_spec,$f"; fi
+    done
+  fi
   mkdir -p "$dir"
   stamp=$(date -u +%Y%m%dT%H%M%SZ)
   REPORT=$dir/gate-$stamp.txt
@@ -1801,7 +1887,7 @@ write_report() {
   done
   {
     printf '# arc gate report %s\n' "$stamp"
-    printf '# options: max-files=%s strict=%s scope=%s require-red=%s\n' "$MAX_FILES" "$STRICT" "${SCOPE_FILE:-none}" "$REQUIRE_RED"
+    printf '# options: max-files=%s strict=%s scope=%s frozen=%s require-red=%s\n' "$MAX_FILES" "$STRICT" "${SCOPE_FILE:-none}" "$frozen_spec" "$REQUIRE_RED"
     cat "$TMP/summary"
     printf '# summary: %s FAIL, %s NOT_RUN, %s WARN\n' "$FAIL_N" "$NOT_RUN_N" "$WARN_N"
     printf '\n## changed files (%s)\n' "${#CHANGED[@]}"
@@ -1940,6 +2026,7 @@ cmd_check() {
   check_lint
   check_tests
   check_red
+  check_frozen
   check_scope
 
   write_report
@@ -1965,6 +2052,7 @@ main() {
   esac
   TASK= FORCE=0 STRICT=0 MAX_FILES=20 SCOPE_FILE= REQUIRE_RED=0
   ALLOW=()
+  FROZEN=()
   RED_CMD=()
   while [ $# -gt 0 ]; do
     case $1 in
@@ -1998,6 +2086,17 @@ main() {
         [ $# -ge 2 ] || die "--scope needs a file"
         SCOPE_FILE=$2
         shift 2
+        ;;
+      --frozen)
+        [ "$CMD" = check ] || die "--frozen is only valid for check"
+        [ $# -ge 2 ] || die "--frozen needs a path or glob"
+        FROZEN+=("$2")
+        shift 2
+        ;;
+      --frozen=*)
+        [ "$CMD" = check ] || die "--frozen is only valid for check"
+        FROZEN+=("${1#*=}")
+        shift
         ;;
       --allow)
         [ "$CMD" = red ] || die "--allow is only valid for red"

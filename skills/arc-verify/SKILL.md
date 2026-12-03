@@ -1,6 +1,6 @@
 ---
 name: arc-verify
-version: 8.2.0
+version: 8.4.0
 description: Dual-engine independent verification covering 26 code-level testing techniques (unit, integration, 8-metric coverage, fuzzing, property-based, mutation, concurrency/TSan/loom, Miri/ASan memory safety, static/SAST/dependency audit, benchmarks, formal/Kani, doctest, compatibility) plus full-business 6-dimension Storyline E2E verification and immutable `.arc/arc.db` receipts. Triggers on 写测试, 验证, 单元测试, 覆盖率, 模糊测试, 变异测试, 属性测试, 并发竞争, 内存安全, 静态分析, 依赖审计, 性能基准, 代码级测试, Rust测试, 端到端测试, 全量测试, 业务流验证, 幂等并发, 边界值, 发布验收.
 ---
 
@@ -22,8 +22,8 @@ Load `references/code-testing-catalog.md` and `references/cheatsheet.md` for the
 
 ## Track B: Full-Business E2E Storyline Engine (6-Dimension Evidence)
 
-Load `references/full-e2e-playbook.md` and `references/concurrency-and-faults.md` for E2E journeys, dual independent DB/API readbacks, and race/idempotency proofs:
+Load `references/full-e2e-playbook.md`, `references/concurrency-and-faults.md`, and `references/flaky-and-test-value.md` for E2E journeys, dual independent DB/API readbacks, race/idempotency proofs, Flaky root-cause isolation (`>= 20` green runs; zero retry-until-green), anti-mirror test-value audits, and release GO/NO-GO waiver boundaries:
 
 1. **Full-Surface & Coupling Recon**: Run `arc verify scan-surface --repo . --format ai-md`, `arc idx`, and `arc verify scan-world <focal_entity> --format yaml`; bind 100% of coupled tables/topics into `world_flags`.
-2. **Storyline & Checkpoints**: Author `*.story.yaml` covering `ALLOW_TRANSITION`, `REJECT_INVALID_INPUT`, `HARD_BLOCK`, `ASYNC_HOLD_ESCAPE`, `IDEMPOTENT_REPLAY` / `CONCURRENT_CONTENTION` / `FORCE_CASCADE` with `blind_mask`. Run `arc verify lint-story <file> --world-scan`, `arc verify plan-shards <file>`, and `arc verify checkpoint build --story <file>`.
+2. **Storyline & Checkpoints**: Author `*.story.yaml` covering `ALLOW_TRANSITION`, `REJECT_INVALID_INPUT`, `HARD_BLOCK`, `ASYNC_HOLD_ESCAPE`, `IDEMPOTENT_REPLAY` / `CONCURRENT_CONTENTION` / `FORCE_CASCADE` with `blind_mask` (place persistent human-readable E2E flow catalogs under on-demand `docs/07-测试质量/` per `../arc-plan/references/docs-standard.md`, keeping raw logs/workbenches in `.arc/artifacts/` and `.arc/arc.db`). Run `arc verify lint-story <file> --world-scan`, `arc verify plan-shards <file>`, and `arc verify checkpoint build --story <file>`.
 3. **Blind Concurrent Play & 100% Gate**: Write real tests emitting `[ARC_STEP_EVIDENCE]{...}` (Preconditions, Input, Before->After State, Trace, Behavior, Outcome/Butterfly Probes). Run `arc verify play <file> --parallel --blind`, `arc verify completion <file> --world-scan`, `arc verify explain --story <id> --format ai-md`, and `arc verify snapshot`.

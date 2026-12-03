@@ -33,3 +33,9 @@
 
 - 修复的正式测试放在所属代码包或项目测试目录；`.arc/artifacts/` 保存日志、报告和被动源码快照，不作为持续修改和执行的测试主副本。由 `arc:code` 的 `gate.sh` 检查直接测试入口、工作目录和自动发现，不能仅靠文字约定。
 - 用户指出产物目录里的测试变更时，先核对实际文件、执行命令与业务入口。一个 import 的增删不能证明绕过业务，也不能证明已修复；当前不可访问的文件明确保留证据缺口。
+
+## 2026-12-03
+
+- 执行 `git push` 前必须先通过 `check`（`skills/check/scripts/push_summary.py`）生成并输出**三张独立的 Markdown 表格**：**新增（Added）**、**删除（Deleted，含归并至 X / 冗余清理 / 下线去向）**、**修改（Modified）**，禁止把增删改混在一张表里或用笼统的“优化/清理”掩盖删除项。
+- `arc` 标准 `docs/` 目录与文档采用**按需建立、单源不复述、功能零缺失**原则（`skills/arc-plan/references/docs-standard.md` + `skills/arc-plan/scripts/docs_scaffold.py`）：严禁预先创建 12 个空目录或 5 层嵌套任务包装 `README.md`，也不得向用户 `docs/` 拷贝 `check_closure.py`；默认使用单文件 `docs/03-执行任务/NN-<任务名>.md` 与单一 `<domain>.closure.yaml`，完整保留 PRD、R1–R20 闭环模型、API 契约链接与 BE/FE 分端验收能力。
+- 精简技能体系时必须严格区分**常驻入口（`SKILL.md <= 35` 行）**与**按需领域参考（`references/*.md`，平时 0 token 开销）**：切勿为了追求文件数最少而删掉零停机 DB 迁移、AppSec 反证威胁模型、平台完整字段 Schema 或 Flaky 隔离规程；同时用 `tests/` 回归测试持续守住 `gate.sh`、`arc-wave.py`、`docs_scaffold.py`、`push_summary.py` 与 `sync.sh` 自身正确性。

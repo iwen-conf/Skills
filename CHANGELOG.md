@@ -1,5 +1,19 @@
 # Changelog
 
+## 2026-12-03 — Pre-Push 3-Table Ledger, Lean Arc Docs Standard & P0–P2 Capability Restoration
+
+- **Pre-Push 3-Table Ledger (`check` v2.3.0 & `push_summary.py`)**:
+  - Added stdlib `skills/check/scripts/push_summary.py` (`-z` NUL parsing, unescaped UTF-8 Chinese paths, `--worktree` / auto-worktree preview, local-branch self-compare guard) emitting **3 separate Markdown tables** (`1. 新增`, `2. 删除（含去向）`, `3. 修改`) prior to `git push`.
+  - Updated `skills/check/SKILL.md` (with English/Chinese push triggers), `skills/_shared/contract.md`, `AGENTS.md`, and all 4 host adapters (`hosts/{CLAUDE,CODEX,GEMINI,GROK}.md`).
+- **Lean On-Demand `docs/` Standard & Scaffolder (`arc-plan` v4.3.0 & `docs_scaffold.py`)**:
+  - Added `skills/arc-plan/references/docs-standard.md` and `skills/arc-plan/scripts/docs_scaffold.py` (`init` / `check`): 6 core on-demand categories (`00/01/02/03/07/10`, brownfield `00`–`11` compatible), single-file `03-执行任务/NN-任务名.md` with BE/FE separation, R1–R20 `*.closure.yaml` schema (passing `check_closure.py` with 0 errors/warnings), strict `--domain` check on non-ASCII closure titles, and intra-`docs/` link validation.
+  - Added `docs/README.md` and indexed legacy task entries in `docs/03-执行任务/README.md`.
+- **P0–P2 On-Demand Engineering Manuals, Gate Hardening & Automated Regression Suite**:
+  - Restored high-density on-demand manuals without increasing startup metadata (`6 SKILL.md = 128 lines`): `skills/arc-code/references/refactor-and-db.md` (Expand-Migrate-Contract, zero-downtime PostgreSQL DDL, Keyset backfills, data-layer anti-rot), `skills/arc-audit/references/appsec-and-review.md` (Asset-First inventory, Disproof Gate, business/CI/MCP attack matrix, net-reduction ledger), `skills/arc-verify/references/flaky-and-test-value.md` (Flaky isolation & `>= 20` green proof, GO/NO-GO waivers, 10 mirror-test anti-patterns), `skills/check/references/cnb-pipelines.md`, and `skills/lazycat/references/manifest-spec.md`.
+  - Expanded `skills/_shared/handoff.md` (`arc idx skeleton`/`impact --prod-only` & 8-row impact checklist), `skills/_shared/api-contract.md`, and `skills/_shared/go-conventions.md` (§0 Scope & Legacy Boundary); deduplicated `contract.md`, `web-frontend.md`, and `SKILL.md` cross-file repetition; decoupled private SSH target in `skills/_shared/android.md` via `${ARC_ANDROID_REDROID_SSH}`.
+  - Hardened `skills/arc-code/scripts/gate.sh` with `--frozen <glob>` Wave 0 contract lock (recorded in gate report header) and `GIT_LITERAL_PATHSPECS=1`-safe `is_iwen_go_repo()` monorepo detection; hardened `scripts/sync.sh` (`10` scripts, `references/*.md` + `_shared/*.md` link checks, stale external skill cleanup).
+  - Added `pyproject.toml` and `tests/` (`test_docs_scaffold.py`, `test_push_summary.py`, `test_skill_gates.py`, 12 pytest cases) turning `gate.sh check --strict` `lint(python)` and `tests(python)` to `PASS` (`0 FAIL, 0 NOT_RUN, 0 WARN`).
+
 ## 2026-11-24 — Holistic Skill, Script & Go Verification Toolchain Audit Fixes
 
 - **Verification Integrity & Revision Binding (`tools/arc-verify`, `tools/arc`)**:
