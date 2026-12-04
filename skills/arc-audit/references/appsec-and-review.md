@@ -69,7 +69,7 @@ Check every touched surface against these high-yield defect classes:
 
 ## 5. Cost, Billing & FinOps Runaway Audit Matrix (`成本与资源失控深审`)
 
-Run `~/.agents/skills/arc-audit/scripts/cost-and-risk-scan.py . --diff --task-slug <slug>` first to triage whether a diff touches high-risk security, money, destructive data, or cost surfaces. When `MODE_3_DEEP_SECURITY_COST_AUDIT` triggers, audit every touched path against these runaway-cost failure classes (applying the §2 Disproof Gate so only reachable, unguarded hazards are reported):
+Run `~/.agents/skills/arc-audit/scripts/cost-and-risk-scan.py . --diff --task-slug <slug>` first to triage whether a diff routes to `MODE_2_LIVE_ACCEPTANCE_ONLY` or dispatches targeted `required_sub_audits` (`sec-authz`, `money-cas`, `finops-bounds`, `destructive-ddl`). Execute **only** the dispatched sub-audit(s): when `finops-bounds` triggers, audit the touched paths against these runaway-cost failure classes (applying the §2 Disproof Gate so only reachable, unguarded hazards are reported — skip `security-scan.py` unless `sec-authz` also triggered):
 
 | Cost Domain | High-Yield Runaway Patterns to Probe | Minimum Proof Required |
 |---|---|---|

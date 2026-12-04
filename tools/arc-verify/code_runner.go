@@ -113,6 +113,7 @@ func runCodeVerifyPlan(ledger *StoryLedger, plan *CodeVerifyPlan, opts CodeRunOp
 		RepoRoot:         absRoot,
 		SourceCommit:     sourceCommit,
 		SourceTreeSHA256: sourceTreeSHA,
+		VerifyProfile:    plan.VerifyProfile,
 		MaxTier:          string(plan.MaxTier),
 		Verdict:          runVerdict,
 		RequiredTotal:    len(selected),
@@ -129,7 +130,7 @@ func runCodeVerifyPlan(ledger *StoryLedger, plan *CodeVerifyPlan, opts CodeRunOp
 	if err != nil {
 		return nil, err
 	}
-	gateRep, err := computeCodeGate(ledger, plan.PlanID, runID, plan.MaxTier, false)
+	gateRep, err := computeCodeGate(ledger, plan.PlanID, runID, plan.MaxTier, defaultRequireOverlooked(plan))
 	if err != nil {
 		return nil, err
 	}

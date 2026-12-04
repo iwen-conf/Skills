@@ -17,6 +17,13 @@
     "cua-driver",
     "software-copyright-materials"
   ],
+  "external_pins": {
+    "software-copyright-materials": {
+      "repo": "~/.agents/repos/SoftwareCopyright-Skill",
+      "sha": "1159f6d28078",
+      "license": "AGPL-3.0-only (internal CLI skill use only; do not bundle into proprietary redistributables)"
+    }
+  },
   "hosts": {
     "claude": {
       "root": "~/.claude/skills",

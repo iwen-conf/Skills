@@ -72,9 +72,14 @@ func runFormalCheck(opts FormalCheckOptions) (*FormalCheckReport, error) {
 	if strings.TrimSpace(artDir) == "" {
 		artDir = filepath.Join(absRoot, ".arc", "verify", "formal", runID)
 	}
+	scope := "repo_all"
+	if strings.TrimSpace(opts.SpecPath) != "" {
+		scope = "single_spec"
+	}
 	rep := &FormalCheckReport{
 		RunID:            runID,
 		RepoRoot:         absRoot,
+		Scope:            scope,
 		Verdict:          string(VerdictPass),
 		SpecsFound:       len(specs),
 		SourceCommit:     currentGitHead(absRoot),

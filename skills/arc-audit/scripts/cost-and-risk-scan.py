@@ -43,8 +43,9 @@ RISK_DOMAIN_PATTERNS: dict[str, tuple[re.Pattern[str], re.Pattern[str]]] = {
     "SECURITY_AUTH": (
         re.compile(
             r"(^|/)(auth|authn|authz|jwt|oauth|oidc|rbac|acl|perm|permission|secret|crypto|"
-            r"cipher|token|session|webhook|hmac|csrf|cors|sso|login|passwd|password|iam|"
-            r"\.github/workflows|\.cnb\.yml|dockerfile)",
+            r"cipher|(?:auth|access|refresh|id|csrf|api|session|bearer)[_-]?token|"
+            r"session|webhook|hmac|csrf|cors|sso|login|passwd|password|iam|"
+            r"\.github/workflows|\.cnb\.yml|dockerfile)(/|$|\.|[_-])",
             re.IGNORECASE,
         ),
         re.compile(
@@ -59,21 +60,21 @@ RISK_DOMAIN_PATTERNS: dict[str, tuple[re.Pattern[str], re.Pattern[str]]] = {
         re.compile(
             r"(^|/)(llm|openai|anthropic|genai|gemini|bedrock|vertex|embedding|ai[_-]|"
             r"billing|stripe|alipay|wechatpay|payment|sms|twilio|ocr|s3|oss|gcs|r2|"
-            r"cdn|egress|queue|mq|kafka|sqs|cron|scheduler|worker|poller)",
+            r"cdn|egress|queue|mq|kafka|sqs|cron|scheduler|worker|poller)(/|$|\.|[_-])",
             re.IGNORECASE,
         ),
         re.compile(
             r"\b(openai|anthropic|genai|bedrock|CreateChatCompletion|chat\.completions|"
             r"messages\.create|responses\.create|generate_content|generateContent|"
             r"embeddings\.create|send_sms|SendSms|sendSms|twilio|stripe\.|"
-            r"PutObject|GetObject|setInterval|time\.NewTicker|time\.Tick)\b",
+            r"PutObject|GetObject)\b",
             re.IGNORECASE,
         ),
     ),
     "MONEY_LEDGER": (
         re.compile(
-            r"(^|/)(wallet|balance|ledger|order|refund|coupon|voucher|price|pricing|"
-            r"discount|quota|credit|invoice|checkout|withdraw|transfer|settlement)",
+            r"(^|/)(wallet|balance|ledger|(?<!sort[_-])(?<!display[_-])(?<!tab[_-])(?<!z[_-])(?<!byte[_-])order(?!s?[_-]?by)|"
+            r"refund|coupon|voucher|price|pricing|discount|quota|credit|invoice|checkout|withdraw|transfer|settlement)(/|$|\.|[_-])",
             re.IGNORECASE,
         ),
         re.compile(
@@ -85,11 +86,11 @@ RISK_DOMAIN_PATTERNS: dict[str, tuple[re.Pattern[str], re.Pattern[str]]] = {
     ),
     "DESTRUCTIVE_DATA": (
         re.compile(
-            r"(^|/)(delete|purge|uninstall|destroy|wipe|cleanup|drop|truncate|migration|migrations)",
+            r"(^|/)(purge|uninstall|destroy|wipe|drop|truncate|migration|migrations)(/|$|\.|[_-])",
             re.IGNORECASE,
         ),
         re.compile(
-            r"\b(DROP\s+TABLE|DROP\s+DATABASE|TRUNCATE\s+TABLE|DELETE\s+FROM|"
+            r"\b(DROP\s+TABLE|DROP\s+DATABASE|DROP\s+COLUMN|TRUNCATE\s+TABLE|DELETE\s+FROM|"
             r"os\.RemoveAll|shutil\.rmtree|fs\.rmSync|rm\s+-rf)\b",
             re.IGNORECASE,
         ),
@@ -177,6 +178,15 @@ class RiskTrigger(TypedDict):
     evidence: str
 
 
+class SubAuditDispatch(TypedDict):
+    sub_audit: str
+    domain: str
+    scope_title: str
+    commands: list[str]
+    playbook_ref: str
+    focus: str
+
+
 class ScanSummary(TypedDict):
     project_path: str
     generated_at: str
@@ -187,10 +197,49 @@ class ScanSummary(TypedDict):
     review_routing: str
     recommendation: str
     triggered_domains: list[str]
+    required_sub_audits: list[SubAuditDispatch]
     risk_triggers: list[RiskTrigger]
     finding_count: int
     severity_counts: dict[str, int]
     findings: list[dict[str, object]]
+
+
+SUB_AUDIT_CATALOG: dict[str, SubAuditDispatch] = {
+    "SECURITY_AUTH": {
+        "sub_audit": "sec-authz",
+        "domain": "SECURITY_AUTH",
+        "scope_title": "Security, AuthN/AuthZ, Secrets & Webhook Audit",
+        "commands": [
+            "python3 ~/.agents/skills/arc-audit/scripts/security-scan.py . --mode quick --task-slug <slug>"
+        ],
+        "playbook_ref": "references/appsec-and-review.md §§1-3",
+        "focus": "Verify tenant/object ownership (IDOR), privileged role gates, webhook HMAC/replay, SSRF, and secrets.",
+    },
+    "MONEY_LEDGER": {
+        "sub_audit": "money-cas",
+        "domain": "MONEY_LEDGER",
+        "scope_title": "Money, Pricing & Concurrent CAS/Idempotency Audit",
+        "commands": [],
+        "playbook_ref": "references/appsec-and-review.md §3 (Money & State)",
+        "focus": "Verify server-side price/amount source of truth, WHERE status = ? CAS / row locks, and idempotency keys.",
+    },
+    "COST_FINOPS": {
+        "sub_audit": "finops-bounds",
+        "domain": "COST_FINOPS",
+        "scope_title": "Cost, Billing & FinOps Runaway Bounds Audit",
+        "commands": [],
+        "playbook_ref": "references/appsec-and-review.md §5",
+        "focus": "Verify LLM max_tokens/maxSteps & spend caps, loop batching (N+1), SQL LIMIT/indexes, >=5s backoff, and concurrency semaphores.",
+    },
+    "DESTRUCTIVE_DATA": {
+        "sub_audit": "destructive-ddl",
+        "domain": "DESTRUCTIVE_DATA",
+        "scope_title": "Destructive Data Ops & Zero-Downtime DDL Audit",
+        "commands": [],
+        "playbook_ref": "skills/arc-code/references/refactor-and-db.md & _shared/debugging.md §2",
+        "focus": "Verify Expand-Migrate-Contract zero-downtime DDL, WHERE predicate scoping, non-atomic deletion safety, and rollback path.",
+    },
+}
 
 
 def utc_now() -> str:
@@ -691,12 +740,17 @@ def run_scan(root: Path, diff_ref: str | None) -> ScanSummary:
         triggered_domains.append("COST_FINOPS")
         triggered_domains.sort()
 
+    required_sub_audits: list[SubAuditDispatch] = [
+        SUB_AUDIT_CATALOG[d] for d in triggered_domains if d in SUB_AUDIT_CATALOG
+    ]
+
     if triggered_domains or findings:
         routing = "MODE_3_DEEP_SECURITY_COST_AUDIT"
+        sub_ids = ", ".join(item["sub_audit"] for item in required_sub_audits)
         recommendation = (
-            "High-risk security, money, destructive data, or cost/FinOps signals detected "
-            f"({', '.join(triggered_domains)}). Run Mode 3 deep audit "
-            "(security-scan.py + references/appsec-and-review.md) in addition to Mode 2 live acceptance."
+            "Targeted high-risk signals detected "
+            f"({', '.join(triggered_domains)}). Run ONLY the dispatched Mode 3 sub-audit(s): "
+            f"[{sub_ids}] alongside Mode 2 live acceptance."
         )
     else:
         routing = "MODE_2_LIVE_ACCEPTANCE_ONLY"
@@ -720,6 +774,7 @@ def run_scan(root: Path, diff_ref: str | None) -> ScanSummary:
         "review_routing": routing,
         "recommendation": recommendation,
         "triggered_domains": triggered_domains,
+        "required_sub_audits": required_sub_audits,
         "risk_triggers": triggers,
         "finding_count": len(findings),
         "severity_counts": severity_counts,
@@ -728,6 +783,7 @@ def run_scan(root: Path, diff_ref: str | None) -> ScanSummary:
 
 
 def render_markdown(summary: ScanSummary) -> str:
+    sub_ids = [item["sub_audit"] for item in summary["required_sub_audits"]]
     lines = [
         "# Cost & Risk Triage Report",
         "",
@@ -738,13 +794,30 @@ def render_markdown(summary: ScanSummary) -> str:
         f"- Scanned Files: `{summary['scanned_file_count']}`",
         f"- Review Routing: **`{summary['review_routing']}`**",
         f"- Triggered Domains: `{', '.join(summary['triggered_domains']) or 'none'}`",
+        f"- Dispatched Sub-Audits: `{', '.join(sub_ids) or 'none'}`",
         f"- Static Cost/FinOps Findings: `{summary['finding_count']}`",
         "",
         f"> {summary['recommendation']}",
         "",
-        "## Risk-Tier Triggers",
+        "## Dispatched Mode 3 Sub-Audits",
         "",
     ]
+    sub_audits = summary["required_sub_audits"]
+    if sub_audits:
+        lines.extend(
+            [
+                "| Sub-Audit | Domain | Playbook | Focus |",
+                "| --- | --- | --- | --- |",
+            ]
+        )
+        for sa in sub_audits:
+            lines.append(
+                f"| `{sa['sub_audit']}` | `{sa['domain']}` | `{sa['playbook_ref']}` | {sa['focus']} |"
+            )
+    else:
+        lines.append("None — proceed directly to Mode 2 live acceptance.")
+
+    lines.extend(["", "## Risk-Tier Triggers", ""])
     triggers = summary["risk_triggers"]
     if triggers:
         lines.extend(

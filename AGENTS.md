@@ -15,12 +15,12 @@ Applies identically to **Claude Code**, **Codex**, **Grok Build**, and **Gemini 
 
 ## 3. Complexity Routing
 
-- **L0 Direct (`<= 3` files, no public API / SQL schema / auth / money / cost change)**: Skip pre-code design review -> `arc-code` -> `gate.sh check` -> `arc update --changed-only` -> done.
-- **L1 Standard (Module feature or bugfix)**: freeze contract + `arc-audit` Mode 1 pre-code design review (cross-model preferred) -> `arc-code` -> `arc-verify` + `arc-audit` Mode 2 clean-context live acceptance (Browser/Computer Use screenshots + `cost-and-risk-scan.py --diff`; trigger Mode 3 deep code audit only for Security/AuthZ/Money/Cost/Destructive risk) -> `arc task complete`.
+- **L0 Direct (`<= 3` files, no public API / SQL schema / auth / money / cost change)**: Skip pre-code design review -> `arc-code` -> `gate.sh check` (+ `arc verify code run --profile fast` when tests are touched) -> `arc update --changed-only` -> done.
+- **L1 Standard (Module feature or bugfix)**: freeze contract + `arc-audit` (`design` sub-mode, cross-model preferred) -> `arc-code` -> `arc-verify` (`--profile standard`) + `arc-audit` (`accept` clean-context live acceptance with `acceptance_bundle.py` screenshot proof + `cost-and-risk-scan.py --diff`; run only dispatched `sec-cost` sub-audits when triggered) -> `arc task complete`.
 - **L2 Multi-Agent (Cross-module, schema migration, or parallel worktrees)**:
-  1. **Wave 0**: Freeze OpenAPI / Protobuf / SQL schema contracts and pass `arc-audit` Mode 1 pre-code design review (`DESIGN GO`) first.
+  1. **Wave 0**: Freeze OpenAPI / Protobuf / SQL schema contracts and pass `arc-audit` (`design` sub-mode, `DESIGN GO`) first.
   2. **Wave Derivation**: Pass flat code anchors (`symbol` / `path`) to `arc-wave plan` + `arc task create`—never hand-write static ETA DAG YAML.
-  3. **Execution & Live Acceptance**: Disjoint `write_scope` waves run in isolated `git worktree` directories; overlapping tasks coalesce or serialize automatically. Close with `arc-verify` + fresh-session `arc-audit` Mode 2 live acceptance (plus Mode 3 deep audit whenever Security or Cost/FinOps triggers).
+  3. **Execution & Live Acceptance**: Disjoint `write_scope` waves run in isolated `git worktree` directories; overlapping tasks coalesce or serialize automatically. Close with `arc-verify` (`--profile deep` + formal/Storyline checks) + fresh-session `arc-audit` (`accept` verified by `acceptance_bundle.py check`, plus dispatched `sec-cost` sub-audits whenever Security/Money/Cost/DDL triggers).
 
 ## 4. Handoff & Completion Invariants
 

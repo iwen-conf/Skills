@@ -493,3 +493,42 @@ func (l *StoryLedger) LatestFormalRun(repoRoot string) (*FormalRunRecord, error)
 	}
 	return &rec, nil
 }
+
+// ListFormalRuns 按时间倒序分页读取最近若干条形式化验证收据，用于严格核验全仓与单规格证明
+// 请求体
+// limit 最大返回条数（小于等于0时默认20）
+// 响应体
+// runs 按时间倒序排列的形式化验证收据切片
+// err 数据库查询或行扫描错误
+func (l *StoryLedger) ListFormalRuns(limit int) ([]FormalRunRecord, error) {
+	// 1. 归一化条数上限并加锁按倒序扫描 formal_verify_runs 记录
+	if limit <= 0 {
+		limit = 20
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	rows, err := l.db.Query(
+		`SELECT run_id, repo_root, spec_path, spec_sha256, engine, kind, verdict,
+			states_explored, proofs_verified, proofs_failed, summary_json,
+			source_commit, source_tree_sha256, receipt_sha256, created_at
+		 FROM formal_verify_runs ORDER BY created_at DESC, rowid DESC LIMIT ?`,
+		limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var runs []FormalRunRecord
+	for rows.Next() {
+		var rec FormalRunRecord
+		if sErr := rows.Scan(
+			&rec.RunID, &rec.RepoRoot, &rec.SpecPath, &rec.SpecSHA256, &rec.Engine, &rec.Kind, &rec.Verdict,
+			&rec.StatesExplored, &rec.ProofsVerified, &rec.ProofsFailed, &rec.SummaryJSON,
+			&rec.SourceCommit, &rec.SourceTreeSHA256, &rec.ReceiptSHA256, &rec.CreatedAt,
+		); sErr != nil {
+			return nil, sErr
+		}
+		runs = append(runs, rec)
+	}
+	return runs, rows.Err()
+}

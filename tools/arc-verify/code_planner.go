@@ -201,11 +201,30 @@ func profileRepository(repoRoot string, probeTools bool) (*RepoCodeProfile, erro
 // plan 编译完成且含内容指纹的代码测试计划指针
 // err 目录剖析或参数错误
 func buildCodeVerifyPlan(repoRoot string, opts CodePlanOptions) (*CodeVerifyPlan, error) {
-	// 1. 剖析仓库语言、夹具、风险信号与工具状态（默认最高档 TierP3 全量严苛覆盖）
+	// 1. 解析档位与最高优先级上限，并剖析仓库语言、夹具、风险信号与工具状态
 	maxTier := opts.MaxTier
-	if maxTier == TierUnspecified {
-		maxTier = TierP3
+	resolvedProfile := opts.Profile
+	switch resolvedProfile {
+	case ProfileFast:
+		opts.DisableRiskPromotion = true
+		if maxTier == TierUnspecified {
+			maxTier = TierP0
+		}
+	case ProfileStandard:
+		if maxTier == TierUnspecified {
+			maxTier = TierP1
+		}
+	case ProfileDeep:
+		if maxTier == TierUnspecified {
+			maxTier = TierP3
+		}
+	default:
+		if maxTier == TierUnspecified {
+			maxTier = TierP3
+		}
+		resolvedProfile = inferProfileFromTier(maxTier)
 	}
+	opts.Profile = resolvedProfile
 	profile, err := profileRepository(repoRoot, opts.ProbeTools)
 	if err != nil {
 		return nil, err
@@ -244,6 +263,7 @@ func buildCodeVerifyPlan(repoRoot string, opts CodePlanOptions) (*CodeVerifyPlan
 		RepoRoot:        profile.RepoRoot,
 		PrimaryLanguage: targetLang,
 		TargetLanguages: targetLangs,
+		VerifyProfile:   resolvedProfile,
 		MaxTier:         maxTier,
 		Profile:         *profile,
 		CreatedAt:       nowUTC(),

@@ -56,6 +56,65 @@ func parsePriorityTier(raw string) (CodePriorityTier, bool) {
 	}
 }
 
+// CodeVerifyProfile 表示代码级验证按任务复杂度分档的执行档位枚举
+type CodeVerifyProfile string
+
+const (
+	ProfileUnspecified CodeVerifyProfile = ""
+	ProfileFast        CodeVerifyProfile = "fast"
+	ProfileStandard    CodeVerifyProfile = "standard"
+	ProfileDeep        CodeVerifyProfile = "deep"
+)
+
+// parseVerifyProfile 将命令行输入的档位文本解析为闭合的 CodeVerifyProfile 枚举值
+// 请求体
+// raw 原始档位文本（fast | standard | deep）
+// 响应体
+// profile 解析得到的验证档位枚举
+// ok 输入是否为合法档位标识
+func parseVerifyProfile(raw string) (CodeVerifyProfile, bool) {
+	// 1. 归一化大小写并匹配三档验证档位枚举
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "fast", "l0":
+		return ProfileFast, true
+	case "standard", "l1":
+		return ProfileStandard, true
+	case "deep", "l2", "release":
+		return ProfileDeep, true
+	default:
+		return ProfileUnspecified, false
+	}
+}
+
+// inferProfileFromTier 根据显式指定的优先级上限反推对应的验证档位枚举
+// 请求体
+// t 代码级测试优先级上限枚举
+// 响应体
+// profile 推导出的验证档位枚举
+func inferProfileFromTier(t CodePriorityTier) CodeVerifyProfile {
+	// 1. 按 P0 -> fast、P1/P2 -> standard、P3 -> deep 映射档位
+	switch t {
+	case TierP0:
+		return ProfileFast
+	case TierP1, TierP2:
+		return ProfileStandard
+	case TierP3:
+		return ProfileDeep
+	default:
+		return ProfileUnspecified
+	}
+}
+
+// defaultRequireOverlooked 统一计算给定代码测试计划是否默认强制要求三大易忽略深度测试达标
+// 请求体
+// plan 代码级验证计划指针
+// 响应体
+// required 当计划处于 deep 档位或 P3 最高层级时返回 true
+func defaultRequireOverlooked(plan *CodeVerifyPlan) bool {
+	// 1. 统一在 deep 或 P3 计划上强制核验 mutation/property/fuzz 三大易忽略项
+	return plan != nil && (plan.MaxTier == TierP3 || plan.VerifyProfile == ProfileDeep)
+}
+
 // CodeCategory 表示代码级测试技术的工程分类枚举
 type CodeCategory string
 
@@ -214,9 +273,9 @@ type CodeEvidenceSpec struct {
 	ImmutableFailHistory bool `yaml:"immutable_fail_history" json:"immutable_fail_history"`
 }
 
-// CodeTechniqueSpec 描述26项代码级测试技术目录中的完整七维规格定义
+// CodeTechniqueSpec 描述34项代码级测试技术目录中的完整七维规格定义
 type CodeTechniqueSpec struct {
-	// Index 目录序号（1..26）
+	// Index 目录序号（1..34）
 	Index int `yaml:"index" json:"index"`
 	// ID 技术闭合唯一标识
 	ID string `yaml:"id" json:"id"`
@@ -384,8 +443,12 @@ type CodePlanOptions struct {
 	PlanID string
 	// Language 显式指定目标语言（为空时自动推断主语言）
 	Language string
+	// Profile 按任务复杂度分档的验证档位（fast | standard | deep）
+	Profile CodeVerifyProfile
 	// MaxTier 目标建设优先级上限（P0..P3）
 	MaxTier CodePriorityTier
+	// DisableRiskPromotion 是否禁用高风险信号自动提级（fast 档位启用）
+	DisableRiskPromotion bool
 	// Strict 是否将目标层级内依赖夹具的适用技术全部提升为 REQUIRED
 	Strict bool
 	// IncludeAllApplicable 是否把全部适用技术设为 REQUIRED（忽略层级上限）
@@ -404,11 +467,13 @@ type CodeVerifyPlan struct {
 	PrimaryLanguage string `yaml:"primary_language" json:"primary_language"`
 	// TargetLanguages 计划覆盖的全部目标语言列表（全栈多语言模式）
 	TargetLanguages []string `yaml:"target_languages,omitempty" json:"target_languages,omitempty"`
+	// VerifyProfile 计划采用的分层验证档位（fast | standard | deep）
+	VerifyProfile CodeVerifyProfile `yaml:"verify_profile,omitempty" json:"verify_profile,omitempty"`
 	// MaxTier 计划使用的最高优先级阈值
 	MaxTier CodePriorityTier `yaml:"max_tier" json:"max_tier"`
 	// Profile 仓库剖析摘要与真实风险信号证据
 	Profile RepoCodeProfile `yaml:"profile" json:"profile"`
-	// Techniques 覆盖全部26项技术的计划评估条目列表
+	// Techniques 覆盖全部34项技术的计划评估条目列表
 	Techniques []PlannedTechnique `yaml:"techniques" json:"techniques"`
 	// RequiredCount 纳入必选执行的技术数量
 	RequiredCount int `yaml:"required_count" json:"required_count"`
@@ -542,6 +607,8 @@ type CodeRunRecord struct {
 	SourceCommit string `json:"source_commit"`
 	// SourceTreeSHA256 执行时的源码工作树内容摘要
 	SourceTreeSHA256 string `json:"source_tree_sha256,omitempty"`
+	// VerifyProfile 本批次计划采用的验证档位（fast | standard | deep）
+	VerifyProfile CodeVerifyProfile `json:"verify_profile,omitempty"`
 	// MaxTier 本批次计划目标优先级上限
 	MaxTier string `json:"max_tier"`
 	// Verdict 批次总判定结果（PASS | FAIL | BLOCKED | NOT_RUN）
@@ -684,7 +751,7 @@ type CodeGateReport struct {
 type codeCatalogResponse struct {
 	// Version 目录协议版本
 	Version int `json:"version"`
-	// TotalTechniques 收录的代码级测试技术总数（固定26）
+	// TotalTechniques 收录的代码级测试技术总数（固定34）
 	TotalTechniques int `json:"total_techniques"`
 	// TotalCoverageMetrics 收录的代码覆盖率细分指标总数（固定8）
 	TotalCoverageMetrics int `json:"total_coverage_metrics"`

@@ -46,7 +46,7 @@ func cmdCode(args []string) int {
 	}
 }
 
-// cmdCodeCatalog 查询并筛选26项代码级测试技术目录与8项覆盖率细分矩阵
+// cmdCodeCatalog 查询并筛选34项代码级测试技术目录与8项覆盖率细分矩阵
 // 请求体
 // args 命令行参数切片
 // 响应体
@@ -110,19 +110,20 @@ func cmdCodeCatalog(args []string) int {
 	}
 }
 
-// cmdCodePlan 分析仓库结构风险并自动编译26项代码级测试装配计划
+// cmdCodePlan 分析仓库结构风险并自动编译34项代码级测试装配计划
 // 请求体
 // args 命令行参数切片
 // 响应体
 // code 进程退出状态码
 func cmdCodePlan(args []string) int {
-	// 1. 解析仓库路径、层级阈值、工具探测开关与持久化标志
+	// 1. 解析仓库路径、分档、层级阈值、工具探测开关与持久化标志
 	fl := flag.NewFlagSet("code plan", flag.ContinueOnError)
 	repoDir := fl.String("repo", ".", "repository root")
 	lang := fl.String("lang", "", "override target language (default: all detected languages)")
-	tierStr := fl.String("max-tier", "P3", "target priority tier: P0 | P1 | P2 | P3")
+	profileStr := fl.String("profile", "standard", "verification profile: fast (L0 P0) | standard (L1 P1+risk) | deep (L2/release P3 strict)")
+	tierStr := fl.String("max-tier", "", "override target priority tier: P0 | P1 | P2 | P3")
 	planID := fl.String("plan-id", "", "custom plan_id")
-	strict := fl.Bool("strict", true, "promote applicable harness-based techniques in max-tier to REQUIRED")
+	strict := fl.Bool("strict", false, "promote applicable harness-based techniques in max-tier to REQUIRED (defaults true for deep)")
 	allApp := fl.Bool("all-applicable", false, "mark all applicable techniques REQUIRED regardless of tier")
 	noProbe := fl.Bool("no-probe", false, "skip local tool probing")
 	saveDB := fl.Bool("save", false, "persist generated plan into verification ledger")
@@ -136,17 +137,22 @@ func cmdCodePlan(args []string) int {
 	if len(pos) > 0 && *repoDir == "." {
 		*repoDir = pos[0]
 	}
-	maxTier, ok := parsePriorityTier(*tierStr)
-	if !ok {
-		fmt.Fprintf(os.Stderr, "arc verify code plan: invalid --max-tier %q\n", *tierStr)
+	visited := map[string]bool{}
+	fl.Visit(func(f *flag.Flag) {
+		visited[f.Name] = true
+	})
+	resolvedProfile, maxTier, effectiveStrict, pErr := resolveCodeProfileFlags(*profileStr, *tierStr, *strict, visited)
+	if pErr != nil {
+		fmt.Fprintf(os.Stderr, "arc verify code plan: %v\n", pErr)
 		return 2
 	}
 	// 2. 剖析仓库并编译代码级测试计划
 	plan, err := buildCodeVerifyPlan(*repoDir, CodePlanOptions{
 		PlanID:               *planID,
 		Language:             *lang,
+		Profile:              resolvedProfile,
 		MaxTier:              maxTier,
-		Strict:               *strict,
+		Strict:               effectiveStrict,
 		IncludeAllApplicable: *allApp,
 		ProbeTools:           !*noProbe,
 	})
@@ -207,16 +213,17 @@ func cmdCodePlan(args []string) int {
 // 响应体
 // code 进程退出状态码（全量执行按门禁、子集执行按批次结果判定PASS返回0）
 func cmdCodeRun(args []string) int {
-	// 1. 解析计划来源、显式仓库标志、技术筛选与执行控制标志
+	// 1. 解析计划来源、分档、显式仓库标志、技术筛选与执行控制标志
 	fl := flag.NewFlagSet("code run", flag.ContinueOnError)
 	repoDir := fl.String("repo", ".", "repository root")
 	planFile := fl.String("plan", "", "optional saved YAML/JSON plan file or stored plan_id")
 	planID := fl.String("plan-id", "", "optional plan_id")
 	lang := fl.String("lang", "", "override target language (default: all detected languages)")
-	tierStr := fl.String("max-tier", "P3", "target priority tier: P0 | P1 | P2 | P3")
+	profileStr := fl.String("profile", "standard", "verification profile: fast (L0 P0) | standard (L1 P1+risk) | deep (L2/release P3 strict)")
+	tierStr := fl.String("max-tier", "", "override target priority tier: P0 | P1 | P2 | P3")
 	techCSV := fl.String("technique", "", "comma-separated technique IDs to run")
 	incRec := fl.Bool("include-recommended", false, "also execute RECOMMENDED items")
-	strict := fl.Bool("strict", true, "strict harness planning")
+	strict := fl.Bool("strict", false, "strict harness planning (defaults true for deep)")
 	dryRun := fl.Bool("dry-run", false, "evaluate prerequisites as BLOCKED without executing commands")
 	allowUnchecked := fl.Bool("allow-unchecked-harness", false, "run even when static harness check is negative")
 	timeoutSec := fl.Int("timeout", 300, "per-technique command timeout seconds")
@@ -227,19 +234,18 @@ func cmdCodeRun(args []string) int {
 	if err != nil {
 		return 2
 	}
-	repoExplicit := false
+	visited := map[string]bool{}
 	fl.Visit(func(f *flag.Flag) {
-		if f.Name == "repo" {
-			repoExplicit = true
-		}
+		visited[f.Name] = true
 	})
+	repoExplicit := visited["repo"]
 	if len(pos) > 0 && !repoExplicit && *planFile == "" {
 		*repoDir = pos[0]
 		repoExplicit = true
 	}
-	maxTier, ok := parsePriorityTier(*tierStr)
-	if !ok {
-		fmt.Fprintf(os.Stderr, "arc verify code run: invalid --max-tier %q\n", *tierStr)
+	resolvedProfile, maxTier, effectiveStrict, pErr := resolveCodeProfileFlags(*profileStr, *tierStr, *strict, visited)
+	if pErr != nil {
+		fmt.Fprintf(os.Stderr, "arc verify code run: %v\n", pErr)
 		return 2
 	}
 
@@ -250,7 +256,7 @@ func cmdCodeRun(args []string) int {
 		return 1
 	}
 	defer ledger.Close()
-	plan, runRepoRoot, err := resolveCodePlanForRun(ledger, *planFile, *planID, *repoDir, repoExplicit, *lang, maxTier, *strict)
+	plan, runRepoRoot, err := resolveCodePlanForRun(ledger, *planFile, *planID, *repoDir, repoExplicit, *lang, resolvedProfile, maxTier, effectiveStrict)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "arc verify code run: %v\n", err)
 		return 1
@@ -360,6 +366,12 @@ func cmdCodeGate(args []string) int {
 	if _, err := parseInterleavedFlags(fl, args); err != nil {
 		return 2
 	}
+	reqOverlookedExplicit := false
+	fl.Visit(func(f *flag.Flag) {
+		if f.Name == "require-overlooked" {
+			reqOverlookedExplicit = true
+		}
+	})
 	minTier := TierUnspecified
 	if strings.TrimSpace(*tierStr) != "" {
 		parsed, ok := parsePriorityTier(*tierStr)
@@ -376,6 +388,7 @@ func cmdCodeGate(args []string) int {
 		return 1
 	}
 	defer ledger.Close()
+	var targetPlan *CodeVerifyPlan
 	if id == "" {
 		latest, lErr := ledger.LatestCodePlan()
 		if lErr != nil {
@@ -383,9 +396,18 @@ func cmdCodeGate(args []string) int {
 			return 1
 		}
 		id = latest.PlanID
+		targetPlan = latest
+	} else {
+		if loaded, lErr := ledger.LoadCodePlan(id); lErr == nil {
+			targetPlan = loaded
+		}
+	}
+	effectiveReqOverlooked := *reqOverlooked
+	if !reqOverlookedExplicit && targetPlan != nil {
+		effectiveReqOverlooked = defaultRequireOverlooked(targetPlan)
 	}
 	// 2. 计算门禁报告并按结果返回退出码
-	rep, err := computeCodeGate(ledger, id, *runID, minTier, *reqOverlooked)
+	rep, err := computeCodeGate(ledger, id, *runID, minTier, effectiveReqOverlooked)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "arc verify code gate: %v\n", err)
 		return 1
@@ -401,7 +423,7 @@ func cmdCodeGate(args []string) int {
 	return 0
 }
 
-// cmdCodeSnapshot 导出自包含的26项代码级测试工作台HTML与JSON静态快照
+// cmdCodeSnapshot 导出自包含的34项代码级测试工作台HTML与JSON静态快照
 // 请求体
 // args 命令行参数切片
 // 响应体

@@ -332,12 +332,14 @@ func evaluateTechniqueForLanguages(
 			item.TriggeredBy = append(item.TriggeredBy, sig)
 		}
 	}
-	for _, rSig := range spec.RiskPromoteSignals {
-		if sigMap[rSig] {
-			item.PromotedByRisk = true
-			item.EffectivePriority = TierP0
-			if !slices.Contains(item.TriggeredBy, rSig) {
-				item.TriggeredBy = append(item.TriggeredBy, rSig)
+	if !opts.DisableRiskPromotion {
+		for _, rSig := range spec.RiskPromoteSignals {
+			if sigMap[rSig] {
+				item.PromotedByRisk = true
+				item.EffectivePriority = TierP0
+				if !slices.Contains(item.TriggeredBy, rSig) {
+					item.TriggeredBy = append(item.TriggeredBy, rSig)
+				}
 			}
 		}
 	}
@@ -359,7 +361,7 @@ func evaluateTechniqueForLanguages(
 		item.Reason = fmt.Sprintf("tier %s exceeds requested max_tier %s", spec.Priority, maxTier)
 		return item
 	}
-	if item.HarnessRequired && !item.HarnessReady && !opts.Strict && !item.PromotedByRisk {
+	if item.HarnessRequired && !item.HarnessReady && !opts.Strict && (!item.PromotedByRisk || opts.Profile == ProfileStandard) {
 		item.Status = SelectRecommended
 		item.MissingPrerequisite = strings.Join(missingList, "; ")
 		item.Reason = "harness not yet authored across all languages; add harness to enforce in gate"

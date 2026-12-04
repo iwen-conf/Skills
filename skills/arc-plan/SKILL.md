@@ -1,7 +1,7 @@
 ---
 name: arc-plan
 version: 5.0.0
-description: Explore code & impact (`arc idx`), vet dependencies (`github_health.py`), scaffold lean on-demand `docs/` specs & TLA+/Quint formal models (`docs_scaffold.py`), freeze API/SQL contracts, model-check state machines (`check_closure.py` R1-R22 + `export-tla`/`export-quint`/`export-story`), and plan execution waves (`arc-wave`). Triggers on 代码在哪, 搜代码, 谁调用, 调用链, 影响面, 架构地图, 开源选型, 技术选型, 引入依赖, 写PRD, 需求澄清, 接口契约, 拆任务, 业务闭环, 状态机检查, TLA+, Quint, 形式化建模, 初始化文档, 文档目录, 系统设计, 任务文档, ADR.
+description: Explore code & impact (`arc idx`), vet dependencies, scaffold on-demand `docs/` & TLA+/Quint models, freeze API/SQL contracts, check R1-R22 closure, and plan execution waves (`arc-wave`). Triggers on 代码在哪, 搜代码, 谁调用, 调用链, 影响面, 架构地图, 开源选型, 技术选型, 引入依赖, 写PRD, 需求澄清, 接口契约, 拆任务, 业务闭环, 状态机检查, TLA+, Quint, 形式化建模, 初始化文档, 文档目录, 系统设计, 任务文档, ADR.
 ---
 
 # arc-plan

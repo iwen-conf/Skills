@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"strings"
 )
 
@@ -284,7 +285,7 @@ func tryEmitCodeTaskProofWithObligation(ledger *StoryLedger, graphID, taskID, ob
 		}
 	}
 	if obligationID == "all" {
-		gateRep, gErr := computeCodeGate(ledger, plan.PlanID, "", plan.MaxTier, false)
+		gateRep, gErr := computeCodeGate(ledger, plan.PlanID, "", plan.MaxTier, defaultRequireOverlooked(plan))
 		if gErr == nil && Verdict(gateRep.Verdict) == VerdictPass {
 			runID = gateRep.RunID
 			for _, t := range plan.Techniques {
@@ -359,17 +360,33 @@ func tryEmitCodeTaskProofWithObligation(ledger *StoryLedger, graphID, taskID, ob
 	}, "", "  ")), true
 }
 
-// tryEmitFormalTaskProof 校验 formal_verify_runs 最新形式化模型检查收据并导出修订绑定证明
+// formalSpecMatchesObligation 判断单条形式化规格检查结果是否匹配指定的义务标识
+// 请求体
+// specPath 检查收据记录的规格路径
+// obligationID 请求核验的义务标识或规格路径
+// 响应体
+// matched 匹配返回true
+func formalSpecMatchesObligation(specPath, obligationID string) bool {
+	// 1. 支持规范化相对路径、后缀路径及文件名精确匹配
+	normSpec := strings.TrimPrefix(filepath.ToSlash(filepath.Clean(specPath)), "./")
+	normObl := strings.TrimPrefix(filepath.ToSlash(filepath.Clean(obligationID)), "./")
+	if normSpec == normObl || filepath.Base(normSpec) == normObl {
+		return true
+	}
+	return strings.HasSuffix(normSpec, "/"+normObl)
+}
+
+// tryEmitFormalTaskProof 校验 formal_verify_runs 形式化模型检查收据并拦截单规格绕过全仓义务
 // 请求体
 // ledger 验证账本实例指针
 // graphID 图或形式化目标标识（如 formal）
 // taskID 任务完整标识
-// obligationOverride 显式传入的义务标识
+// obligationOverride 显式传入的义务标识（all 或具体规格路径）
 // 响应体
 // exitCode 进程退出状态码
 // handled 是否已由形式化账本接管处理
 func tryEmitFormalTaskProof(ledger *StoryLedger, graphID, taskID, obligationOverride string) (exitCode int, handled bool) {
-	// 1. 仅在 graphID 为 formal 时接管并读取最新形式化验证收据
+	// 1. 仅在 graphID 为 formal 时接管并读取近期形式化验证收据列表
 	if strings.ToLower(strings.TrimSpace(graphID)) != "formal" {
 		return 0, false
 	}
@@ -377,42 +394,139 @@ func tryEmitFormalTaskProof(ledger *StoryLedger, graphID, taskID, obligationOver
 	if obligationID == "" {
 		obligationID = nonEmpty(strings.TrimPrefix(taskID, graphID+"/"), "all")
 	}
-	rec, err := ledger.LatestFormalRun("")
-	if err != nil || rec == nil {
+	runs, err := ledger.ListFormalRuns(25)
+	if err != nil || len(runs) == 0 {
 		return emitStoryProofRejection(graphID, taskID, obligationID, "", "", "no formal verification run recorded in ledger", nil), true
 	}
-	if Verdict(rec.Verdict) != VerdictPass {
-		return emitStoryProofRejection(graphID, taskID, obligationID, "", rec.RunID, "latest formal verification verdict is "+rec.Verdict, nil), true
+
+	// 2. 当义务为 all 时严禁使用 --spec 局部单文件运行放行，并核对当前磁盘全部形式化规格均已 PASS
+	if obligationID == "all" {
+		var (
+			selectedRec *FormalRunRecord
+			selectedRep FormalCheckReport
+			sawSingle   bool
+		)
+		for i := range runs {
+			var rep FormalCheckReport
+			_ = json.Unmarshal([]byte(runs[i].SummaryJSON), &rep)
+			if rep.Scope == "single_spec" {
+				sawSingle = true
+				continue
+			}
+			selectedRec = &runs[i]
+			selectedRep = rep
+			break
+		}
+		if selectedRec == nil {
+			reason := "no full-repository formal verification run recorded in ledger"
+			if sawSingle {
+				reason = "partial --spec formal run cannot satisfy obligation 'all'; run full 'arc verify formal check --repo .'"
+			}
+			return emitStoryProofRejection(graphID, taskID, obligationID, "", runs[0].RunID, reason, nil), true
+		}
+		if Verdict(selectedRec.Verdict) != VerdictPass {
+			return emitStoryProofRejection(graphID, taskID, obligationID, "", selectedRec.RunID, "latest full formal verification verdict is "+selectedRec.Verdict, nil), true
+		}
+		targetRoot := canonicalRepoRoot(nonEmpty(selectedRec.RepoRoot, "."))
+		okRev, curHead, curTree := isRevisionCurrent(targetRoot, ledger.path, selectedRec.SourceCommit, selectedRec.SourceTreeSHA256)
+		ctxInfo := &taskProofContextInfo{
+			Graph:        graphID,
+			Environment:  selectedRec.Engine,
+			Target:       selectedRec.SpecPath,
+			SourceCommit: curHead,
+			SourceSHA256: curTree,
+			ConfigSHA256: selectedRec.SpecSHA256,
+			GraphSHA256:  selectedRec.SpecSHA256,
+			SourceRoot:   targetRoot,
+			ConfigPath:   selectedRec.SpecPath,
+		}
+		if !okRev {
+			return emitStoryProofRejection(graphID, taskID, obligationID, "STALE", selectedRec.RunID, "source commit or worktree changed since formal verification receipt", ctxInfo), true
+		}
+		liveSpecs, sErr := discoverFormalSpecs(targetRoot, "")
+		if sErr != nil || len(liveSpecs) == 0 {
+			return emitStoryProofRejection(graphID, taskID, obligationID, "", selectedRec.RunID, "no formal specs discovered in repository to satisfy obligation 'all'", ctxInfo), true
+		}
+		passedBySpec := map[string]bool{}
+		for _, r := range selectedRep.Results {
+			if Verdict(r.Verdict) == VerdictPass {
+				passedBySpec[strings.TrimPrefix(filepath.ToSlash(filepath.Clean(r.SpecPath)), "./")] = true
+			}
+		}
+		for _, liveAbs := range liveSpecs {
+			rel, rErr := filepath.Rel(targetRoot, liveAbs)
+			if rErr != nil {
+				rel = liveAbs
+			}
+			key := strings.TrimPrefix(filepath.ToSlash(filepath.Clean(rel)), "./")
+			if !passedBySpec[key] {
+				return emitStoryProofRejection(graphID, taskID, obligationID, "", selectedRec.RunID, "formal spec "+key+" is missing or non-PASS in latest full formal run", ctxInfo), true
+			}
+		}
+		return emitRawJSON(json.MarshalIndent(taskProofResponse{
+			Version:         1,
+			Graph:           graphID,
+			Task:            taskID,
+			ObligationID:    obligationID,
+			Run:             selectedRec.RunID,
+			Round:           selectedRec.Kind,
+			Verdict:         string(VerdictPass),
+			ProofScope:      "linked_task_evidence",
+			InputsUnchanged: true,
+			EvidenceStatus:  string(VerdictPass),
+			Context:         ctxInfo,
+			RAWSHA256:       []string{selectedRec.ReceiptSHA256},
+			ReceiptSHA256:   selectedRec.ReceiptSHA256,
+		}, "", "  ")), true
 	}
-	targetRoot := canonicalRepoRoot(nonEmpty(rec.RepoRoot, "."))
-	okRev, curHead, curTree := isRevisionCurrent(targetRoot, ledger.path, rec.SourceCommit, rec.SourceTreeSHA256)
-	ctxInfo := &taskProofContextInfo{
-		Graph:        graphID,
-		Environment:  rec.Engine,
-		Target:       rec.SpecPath,
-		SourceCommit: curHead,
-		SourceSHA256: curTree,
-		ConfigSHA256: rec.SpecSHA256,
-		GraphSHA256:  rec.SpecSHA256,
-		SourceRoot:   targetRoot,
-		ConfigPath:   rec.SpecPath,
+
+	// 3. 当义务指向具体规格文件时，按规格路径检索最新匹配收据并核验单项 PASS 与修订一致性
+	for i := range runs {
+		var rep FormalCheckReport
+		if uErr := json.Unmarshal([]byte(runs[i].SummaryJSON), &rep); uErr != nil {
+			continue
+		}
+		for _, r := range rep.Results {
+			if !formalSpecMatchesObligation(r.SpecPath, obligationID) {
+				continue
+			}
+			rec := runs[i]
+			if Verdict(r.Verdict) != VerdictPass {
+				return emitStoryProofRejection(graphID, taskID, obligationID, "", rec.RunID, "latest formal verdict for "+r.SpecPath+" is "+r.Verdict, nil), true
+			}
+			targetRoot := canonicalRepoRoot(nonEmpty(rec.RepoRoot, "."))
+			okRev, curHead, curTree := isRevisionCurrent(targetRoot, ledger.path, rec.SourceCommit, rec.SourceTreeSHA256)
+			specSHA := nonEmpty(r.SpecSHA256, rec.SpecSHA256)
+			ctxInfo := &taskProofContextInfo{
+				Graph:        graphID,
+				Environment:  nonEmpty(r.Engine, rec.Engine),
+				Target:       r.SpecPath,
+				SourceCommit: curHead,
+				SourceSHA256: curTree,
+				ConfigSHA256: specSHA,
+				GraphSHA256:  specSHA,
+				SourceRoot:   targetRoot,
+				ConfigPath:   r.SpecPath,
+			}
+			if !okRev {
+				return emitStoryProofRejection(graphID, taskID, obligationID, "STALE", rec.RunID, "source commit or worktree changed since formal verification receipt", ctxInfo), true
+			}
+			return emitRawJSON(json.MarshalIndent(taskProofResponse{
+				Version:         1,
+				Graph:           graphID,
+				Task:            taskID,
+				ObligationID:    obligationID,
+				Run:             rec.RunID,
+				Round:           nonEmpty(r.Kind, rec.Kind),
+				Verdict:         string(VerdictPass),
+				ProofScope:      "linked_task_evidence",
+				InputsUnchanged: true,
+				EvidenceStatus:  string(VerdictPass),
+				Context:         ctxInfo,
+				RAWSHA256:       []string{rec.ReceiptSHA256},
+				ReceiptSHA256:   rec.ReceiptSHA256,
+			}, "", "  ")), true
+		}
 	}
-	if !okRev {
-		return emitStoryProofRejection(graphID, taskID, obligationID, "STALE", rec.RunID, "source commit or worktree changed since formal verification receipt", ctxInfo), true
-	}
-	return emitRawJSON(json.MarshalIndent(taskProofResponse{
-		Version:         1,
-		Graph:           graphID,
-		Task:            taskID,
-		ObligationID:    obligationID,
-		Run:             rec.RunID,
-		Round:           rec.Kind,
-		Verdict:         string(VerdictPass),
-		ProofScope:      "linked_task_evidence",
-		InputsUnchanged: true,
-		EvidenceStatus:  string(VerdictPass),
-		Context:         ctxInfo,
-		RAWSHA256:       []string{rec.ReceiptSHA256},
-		ReceiptSHA256:   rec.ReceiptSHA256,
-	}, "", "  ")), true
+	return emitStoryProofRejection(graphID, taskID, obligationID, "", "", "no formal verification receipt found matching obligation "+obligationID, nil), true
 }

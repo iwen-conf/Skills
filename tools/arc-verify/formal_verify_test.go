@@ -186,8 +186,8 @@ waivers: []
 		t.Fatal(err)
 	}
 
-	// Check closure spec directly using real check_closure.py.
-	rep, err := runFormalCheck(FormalCheckOptions{RepoRoot: repo, SpecPath: specPath})
+	// Check closure spec via full-repo formal check so obligation 'all' is legitimately satisfied.
+	rep, err := runFormalCheck(FormalCheckOptions{RepoRoot: repo})
 	if err != nil {
 		t.Fatalf("runFormalCheck closure: %v", err)
 	}
@@ -374,5 +374,215 @@ func TestLinearizabilityCheckerProvesValidAndCatchesDoubleSpendAndStaleRead(t *t
 	kvRep := verifyLinearizability("kv", nil, staleKVOps, 50000)
 	if kvRep.Verdict != string(VerdictFail) {
 		t.Fatalf("expected stale read KV history FAIL, got %+v", kvRep)
+	}
+}
+
+// TestVerifyProfilesFastStandardAndDeepGranularity 验证fast/standard/deep三档验证策略按复杂度精准分层且无多余阻塞
+func TestVerifyProfilesFastStandardAndDeepGranularity(t *testing.T) {
+	repo := t.TempDir()
+	mustWrite := func(rel, content string) {
+		p := filepath.Join(repo, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustWrite("go.mod", "module example.com/profiles\ngo 1.24.0\n")
+	mustWrite("svc/worker.go", "package svc\nimport \"sync\"\nimport \"encoding/json\"\ntype W struct { mu sync.Mutex }\nfunc Parse(b []byte) { var m map[string]string; _ = json.Unmarshal(b, &m) }\n")
+	mustWrite("svc/worker_test.go", "package svc\nimport \"testing\"\nfunc TestW(t *testing.T) { if 1+1 != 2 { t.Fatal(\"bad\") } }\n")
+	mustWrite("migrations/001_init.sql", "CREATE TABLE items (id INT PRIMARY KEY);\n")
+	mustWrite("api/openapi.yaml", "openapi: 3.1.0\ninfo:\n  title: Demo\n  version: 1.0.0\npaths: {}\n")
+
+	byID := func(plan *CodeVerifyPlan) map[string]PlannedTechnique {
+		m := map[string]PlannedTechnique{}
+		for _, item := range plan.Techniques {
+			m[item.TechniqueID] = item
+		}
+		return m
+	}
+
+	// 1. fast (L0): P0 baseline only, risk promotion disabled.
+	fastPlan, err := buildCodeVerifyPlan(repo, CodePlanOptions{Profile: ProfileFast, Strict: false, ProbeTools: false})
+	if err != nil {
+		t.Fatalf("fast plan: %v", err)
+	}
+	if fastPlan.VerifyProfile != ProfileFast || fastPlan.MaxTier != TierP0 {
+		t.Fatalf("expected fast/P0, got %s/%s", fastPlan.VerifyProfile, fastPlan.MaxTier)
+	}
+	fastMap := byID(fastPlan)
+	if fastMap["unit"].Status != SelectRequired || fastMap["test_quality_gate"].Status != SelectRequired {
+		t.Fatalf("expected P0 baseline REQUIRED in fast profile, got unit=%s quality=%s", fastMap["unit"].Status, fastMap["test_quality_gate"].Status)
+	}
+	if fastMap["sql_migration_safety"].Status == SelectRequired || fastMap["data_race"].Status == SelectRequired {
+		t.Fatalf("expected risk promotion disabled in fast profile, got sql=%s race=%s", fastMap["sql_migration_safety"].Status, fastMap["data_race"].Status)
+	}
+
+	// 2. standard (L1): P1 baseline + risk-promoted ready/non-harness checks REQUIRED, unauthored harnesses RECOMMENDED.
+	stdPlan, err := buildCodeVerifyPlan(repo, CodePlanOptions{Profile: ProfileStandard, Strict: false, ProbeTools: false})
+	if err != nil {
+		t.Fatalf("standard plan: %v", err)
+	}
+	if stdPlan.VerifyProfile != ProfileStandard || stdPlan.MaxTier != TierP1 {
+		t.Fatalf("expected standard/P1, got %s/%s", stdPlan.VerifyProfile, stdPlan.MaxTier)
+	}
+	stdMap := byID(stdPlan)
+	for _, reqID := range []string{"unit", "test_quality_gate", "data_race", "sql_migration_safety", "contract_api_explore"} {
+		if stdMap[reqID].Status != SelectRequired {
+			t.Fatalf("expected %s REQUIRED in standard profile, got %+v", reqID, stdMap[reqID])
+		}
+	}
+	if stdMap["fuzz"].Status != SelectRecommended {
+		t.Fatalf("expected unauthored fuzz harness RECOMMENDED in standard profile, got %s", stdMap["fuzz"].Status)
+	}
+
+	// 3. deep (L2/Release): P3 strict promotes all applicable including unauthored harnesses to REQUIRED.
+	deepPlan, err := buildCodeVerifyPlan(repo, CodePlanOptions{Profile: ProfileDeep, Strict: true, ProbeTools: false})
+	if err != nil {
+		t.Fatalf("deep plan: %v", err)
+	}
+	if deepPlan.VerifyProfile != ProfileDeep || deepPlan.MaxTier != TierP3 {
+		t.Fatalf("expected deep/P3, got %s/%s", deepPlan.VerifyProfile, deepPlan.MaxTier)
+	}
+	deepMap := byID(deepPlan)
+	if deepMap["fuzz"].Status != SelectRequired {
+		t.Fatalf("expected fuzz REQUIRED in deep strict profile, got %s", deepMap["fuzz"].Status)
+	}
+
+	// 4. Verify CLI flag helper defaults (--profile fast/standard/deep and explicit --max-tier).
+	p, tier, strictFlag, err := resolveCodeProfileFlags("standard", "", false, map[string]bool{})
+	if err != nil || p != ProfileStandard || tier != TierUnspecified || strictFlag {
+		t.Fatalf("unexpected default CLI profile resolution: p=%s tier=%s strict=%v err=%v", p, tier, strictFlag, err)
+	}
+	p2, tier2, strict2, err := resolveCodeProfileFlags("deep", "", false, map[string]bool{"profile": true})
+	if err != nil || p2 != ProfileDeep || tier2 != TierUnspecified || !strict2 {
+		t.Fatalf("unexpected deep CLI profile resolution: p=%s tier=%s strict=%v err=%v", p2, tier2, strict2, err)
+	}
+	p3, tier3, strict3, err := resolveCodeProfileFlags("standard", "P3", false, map[string]bool{"max-tier": true})
+	if err != nil || p3 != ProfileDeep || tier3 != TierP3 || !strict3 {
+		t.Fatalf("unexpected explicit --max-tier P3 resolution: p=%s tier=%s strict=%v err=%v", p3, tier3, strict3, err)
+	}
+}
+
+// TestFormalTaskProofBlocksPartialSingleSpecBypassAndOverlookedParity 验证单规格形式化运行不能绕过全仓all义务且三大易忽略判定三处一致
+func TestFormalTaskProofBlocksPartialSingleSpecBypassAndOverlookedParity(t *testing.T) {
+	// 1. Verify unified defaultRequireOverlooked parity helper across profiles.
+	if defaultRequireOverlooked(&CodeVerifyPlan{VerifyProfile: ProfileFast, MaxTier: TierP0}) {
+		t.Fatalf("fast/P0 plan must not default require_overlooked=true")
+	}
+	if defaultRequireOverlooked(&CodeVerifyPlan{VerifyProfile: ProfileStandard, MaxTier: TierP1}) {
+		t.Fatalf("standard/P1 plan must not default require_overlooked=true")
+	}
+	if !defaultRequireOverlooked(&CodeVerifyPlan{VerifyProfile: ProfileDeep, MaxTier: TierP3}) {
+		t.Fatalf("deep/P3 plan must default require_overlooked=true")
+	}
+
+	// 2. Build temp repo with 1 passing spec (ok.closure.yaml) and 1 failing spec (broken.closure.yaml).
+	repo := t.TempDir()
+	designDir := filepath.Join(repo, "docs", "01-系统设计")
+	if err := os.MkdirAll(designDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	okSpec := filepath.Join(designDir, "ok.closure.yaml")
+	okYAML := `meta:
+  name: ok-flow
+  version: 1
+actors:
+  user: { kind: human }
+  system: { kind: system }
+events:
+  create_job: { source: actor }
+  finish: { source: actor }
+  timeout: { source: timer, after: "5m" }
+resources:
+  job_lock: "lock"
+requirements:
+  REQ-01: "finish"
+  REQ-02: "expire"
+entities:
+  job:
+    states: [open, done, expired]
+    initial: open
+    terminal: [done, expired]
+    created_by: { event: create_job, actor: user, acquires: [job_lock] }
+    transitions:
+      - { id: T1, from: open, event: finish, actor: user, to: done, kind: normal, releases: [job_lock], feedback: "done" }
+      - { id: T2, from: open, event: timeout, actor: system, to: expired, kind: exception, releases: [job_lock] }
+    ignores:
+      - { event: create_job, states: ["@others"], reason: "idempotent create" }
+      - { event: finish, states: ["@terminal"], reason: "terminal idempotent" }
+      - { event: timeout, states: ["@terminal"], reason: "terminal idempotent" }
+    race_policy:
+      open: "CAS WHERE status='open'"
+    fields:
+      status: { writers: [T1, T2], readers: ["@query"] }
+scenarios:
+  S1: { type: normal, entity: job, req: [REQ-01], steps: [T1] }
+  S2: { type: exception, entity: job, req: [REQ-02], steps: [T2] }
+invariants:
+  - { id: INV-1, desc: "terminal stable", when: { job: [done, expired] }, then: { job: [done, expired] } }
+waivers: []
+`
+	brokenSpec := filepath.Join(designDir, "broken.closure.yaml")
+	brokenYAML := `meta:
+  name: broken-flow
+events:
+  start: { source: actor }
+entities:
+  task:
+    states: [init, stuck]
+    initial: init
+    terminal: []
+    transitions:
+      - { id: T1, from: init, event: start, actor: user, to: stuck, kind: normal }
+`
+	if err := os.WriteFile(okSpec, []byte(okYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(brokenSpec, []byte(brokenYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ledger, err := openStoryLedger(filepath.Join(repo, ".arc", "verify", "story.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ledger.Close()
+
+	// 3. Running single-spec --spec ok.closure.yaml PASSES ok.closure.yaml, but MUST NOT satisfy obligation 'all'!
+	singleRep, err := runFormalCheck(FormalCheckOptions{RepoRoot: repo, SpecPath: okSpec})
+	if err != nil {
+		t.Fatalf("runFormalCheck single: %v", err)
+	}
+	if singleRep.Scope != "single_spec" || Verdict(singleRep.Verdict) != VerdictPass {
+		t.Fatalf("expected single_spec PASS, got scope=%s verdict=%s", singleRep.Scope, singleRep.Verdict)
+	}
+	if err := persistFormalCheckReport(ledger, singleRep); err != nil {
+		t.Fatalf("persistFormalCheckReport single: %v", err)
+	}
+	if exitAll, handled := tryEmitFormalTaskProof(ledger, "formal", "formal/all", "all"); !handled || exitAll == 0 {
+		t.Fatalf("expected partial --spec run to be REJECTED for obligation 'all', got exit=%d handled=%v", exitAll, handled)
+	}
+	if exitSingle, handled := tryEmitFormalTaskProof(ledger, "formal", "formal/ok.closure.yaml", "ok.closure.yaml"); !handled || exitSingle != 0 {
+		t.Fatalf("expected single-spec obligation ok.closure.yaml to PASS, got exit=%d handled=%v", exitSingle, handled)
+	}
+
+	// 4. Even after removing broken spec and running full repo check, obligation 'all' now PASSES.
+	if err := os.Remove(brokenSpec); err != nil {
+		t.Fatal(err)
+	}
+	fullRep, err := runFormalCheck(FormalCheckOptions{RepoRoot: repo})
+	if err != nil {
+		t.Fatalf("runFormalCheck full: %v", err)
+	}
+	if fullRep.Scope != "repo_all" || Verdict(fullRep.Verdict) != VerdictPass {
+		t.Fatalf("expected repo_all PASS, got scope=%s verdict=%s", fullRep.Scope, fullRep.Verdict)
+	}
+	if err := persistFormalCheckReport(ledger, fullRep); err != nil {
+		t.Fatalf("persistFormalCheckReport full: %v", err)
+	}
+	if exitAll, handled := tryEmitFormalTaskProof(ledger, "formal", "formal/all", "all"); !handled || exitAll != 0 {
+		t.Fatalf("expected full repo formal run to PASS obligation 'all', got exit=%d handled=%v", exitAll, handled)
 	}
 }

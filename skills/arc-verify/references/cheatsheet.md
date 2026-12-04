@@ -77,10 +77,10 @@ Test runners emit one single-line JSON prefixed with `[ARC_STEP_EVIDENCE]` per s
 
 ```bash
 arc verify code catalog  [--lang rust|go|typescript|python|c_cpp|kotlin|swift|arkts|multi] [--tier P0|P1|P2|P3] [--format ai-md]
-arc verify code plan     --repo . [--max-tier P3] [--strict=true] [--save] [--out code-plan.yaml] [--format ai-md]
-arc verify code run      --repo . [--jobs 4] [--plan code-plan.yaml] [--technique unit,coverage,mutation] [--format ai-md]
+arc verify code plan     --repo . [--profile fast|standard|deep] [--max-tier P0|P1|P2|P3] [--strict] [--save] [--out code-plan.yaml] [--format ai-md]
+arc verify code run      --repo . [--profile fast|standard|deep] [--jobs 4] [--plan code-plan.yaml] [--technique unit,coverage,mutation] [--format ai-md]
 arc verify code explain  --plan <plan_id> [--run <run_id>] [--format ai-md]
-arc verify code gate     --plan <plan_id> [--min-tier P3] [--require-overlooked=true] [--format ai-md]
+arc verify code gate     --plan <plan_id> [--min-tier P0|P1|P2|P3] [--require-overlooked] [--format ai-md]
 arc verify code snapshot --plan <plan_id> --out <empty_dir>
 arc verify audit-tests   --repo . [--format ai-md]                               # Built-in anti-slop zero-assertion gate
 arc verify formal check           --repo . [--spec FILE] [--tool auto|tlc|apalache|quint|closure] [--format ai-md]

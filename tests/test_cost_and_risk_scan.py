@@ -120,6 +120,10 @@ def test_security_and_cost_bombs_route_to_mode_3_with_exact_locations(
     assert isinstance(triggered, list)
     assert "SECURITY_AUTH" in triggered
     assert "COST_FINOPS" in triggered
+    sub_audits = summary["required_sub_audits"]
+    assert isinstance(sub_audits, list)
+    sub_ids = {item["sub_audit"] for item in sub_audits}
+    assert {"sec-authz", "finops-bounds"}.issubset(sub_ids)
 
     findings = summary["findings"]
     assert isinstance(findings, list)
@@ -197,3 +201,43 @@ def test_guarded_patterns_and_test_files_produce_zero_findings(tmp_path: Path) -
     assert isinstance(scanned_files, list)
     assert summary["finding_count"] == 0
     assert "tests/test_ignore_me.py" not in scanned_files
+
+
+def test_denoised_ui_helpers_and_sql_only_sub_audit_dispatch(tmp_path: Path) -> None:
+    _init_git_repo(tmp_path)
+
+    # 1. UI design tokens, sort order, delete button, and safe 15s polling MUST stay MODE_2_ONLY.
+    (tmp_path / "web").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "web" / "design_token.ts").write_text(
+        'export const colorToken = "#111827";\n', encoding="utf-8"
+    )
+    (tmp_path / "web" / "sort_order.ts").write_text(
+        "export const orderByName = (a: string, b: string) => a.localeCompare(b);\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "web" / "delete_button.tsx").write_text(
+        "export function DeleteButton() { return <button type='button'>Remove</button>; }\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "web" / "safe_clock.ts").write_text(
+        "export const timer = setInterval(() => console.log('tick'), 15000);\n",
+        encoding="utf-8",
+    )
+
+    ui_summary = _run_scanner(tmp_path, "--diff", "--json")
+    assert ui_summary["review_routing"] == "MODE_2_LIVE_ACCEPTANCE_ONLY"
+    assert ui_summary["triggered_domains"] == []
+    assert ui_summary["required_sub_audits"] == []
+    assert ui_summary["finding_count"] == 0
+
+    # 2. Adding an unbounded SQL SELECT ONLY dispatches finops-bounds (NOT sec-authz).
+    (tmp_path / "internal").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "internal" / "catalog_repo.go").write_text(
+        'package internal\nconst q = "SELECT id, title FROM articles"\n',
+        encoding="utf-8",
+    )
+    sql_summary = _run_scanner(tmp_path, "--diff", "--json")
+    assert sql_summary["review_routing"] == "MODE_3_DEEP_SECURITY_COST_AUDIT"
+    sub_audits = sql_summary["required_sub_audits"]
+    assert isinstance(sub_audits, list)
+    assert [item["sub_audit"] for item in sub_audits] == ["finops-bounds"]

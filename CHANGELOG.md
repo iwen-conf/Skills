@@ -1,5 +1,19 @@
 # Changelog
 
+## 2026-12-04 — Fine-Grained Review & Verification Profiles (`arc-audit` v5.1.0, `arc-verify` v9.1.0)
+
+- **Clean 6-Skill Boundaries & 4 Explicit `arc-audit` Sub-Modes (`design`, `accept`, `sec-cost`, `arch-ui`)**:
+  - Eliminated trigger overlap between `arc-verify` (repeatable automated test suites, 34-technique code gates, formal proofs, Storyline regression) and `arc-audit` (`accept`: interactive clean-session Browser/Computer Use live acceptance with screenshots).
+- **Deterministic Live Acceptance SOP & Anti-Fake Evidence Validator (`skills/arc-audit/scripts/acceptance_bundle.py`, `design-and-acceptance.md`)**:
+  - Added `acceptance_bundle.py init|check` enforcing non-empty real PNG/JPEG/WebP magic bytes (`>= 64B`), fresh session `mtime` (blocks recycled screenshots), `>= 2` visual screenshots, explicit `Process Cleanup: CLEAN|ATTACHED_EXISTING` (blocks leaked dev servers), Web 5-point SOP (`F5` reload durability, boundary/rapid-click idempotency, zero console/network error log, desktop/narrow viewports), and `before`+`after` proof for Authorized Repair `FIXED` defects.
+- **De-Noised Domain-Dispatched Risk Triage (`skills/arc-audit/scripts/cost-and-risk-scan.py`)**:
+  - Eliminated false triggers on UI `design_token`, `sort_order`/`order_by`, and safe `>= 5s` `setInterval`/`NewTicker`; replaced coarse all-in Mode 3 trigger with `required_sub_audits` (`sec-authz`, `money-cas`, `finops-bounds`, `destructive-ddl`) so only matched domain playbooks/scanners run.
+- **Complexity-Aligned `--profile fast|standard|deep` (`tools/arc-verify`, `arc-verify` v9.1.0, `AGENTS.md`)**:
+  - Added `--profile fast` (L0: P0 baseline + `audit-tests`), `--profile standard` (L1 CLI default: P1 + risk-promoted ready/non-harness checks), and `--profile deep` (L2/Release: full 34-technique `P3 + strict + Top-3 Overlooked`).
+- **Self-Audit Hardening & Supply-Chain Hygiene (`tools/arc-verify`, `scripts/sync_engine.py`, `hosts/host_profiles.json`, `tests/test_security_and_health.py`)**:
+  - Closed partial-spec formal `task-proof` bypass (`Scope: repo_all|single_spec` + live `discoverFormalSpecs` coverage check for `obligation=all`, per-spec matching for targeted obligations) and unified `defaultRequireOverlooked(plan)` across `code gate`, `code run`, and `task-proof`.
+  - Extracted `scripts/sync.sh` embedded Python into typed, linted `scripts/sync_engine.py` (14 scripts total), slimmed Grok `inline_bundle` from ~73 KB down to core `SKILL.md + contract.md` (~9 KB, loading `_shared/` and `references/` on demand), added optional `external_pins` commit SHA verification in `hosts/host_profiles.json`, trimmed startup frontmatter metadata (~25% smaller), and added offline regression tests for `security-scan.py` and `github_health.py`.
+
 ## 2026-12-04 — AI-Era 3-Mode Review Workflow (`arc-audit` v5.0.0: Pre-Code Design Review, Clean-Context Live Acceptance & Cost/Security Triage)
 
 - **Replaced Routine Line-by-Line Code Review with 3-Mode Workflow (`arc-audit` v5.0.0, `AGENTS.md`, `skills/_shared/contract.md`, `arc-plan`)**:

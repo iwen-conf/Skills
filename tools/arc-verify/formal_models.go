@@ -50,6 +50,8 @@ type FormalCheckReport struct {
 	RunID string `json:"run_id"`
 	// RepoRoot 仓库根目录绝对路径
 	RepoRoot string `json:"repo_root"`
+	// Scope 扫描范围枚举（repo_all=全仓规格扫描 | single_spec=显式单规格检查）
+	Scope string `json:"scope,omitempty"`
 	// Verdict 批次总判定结果（PASS | FAIL | BLOCKED）
 	Verdict string `json:"verdict"`
 	// SpecsFound 发现并检查的形式化规格总数
