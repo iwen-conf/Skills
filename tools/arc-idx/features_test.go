@@ -1,6 +1,9 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -218,5 +221,410 @@ func TestFindRepoWorktreeFileIsolatedCacheAndWatchTTL(t *testing.T) {
 	}
 	if d, err := parseWatchTTL("45s"); err != nil || d != 45*time.Second {
 		t.Fatalf("parseWatchTTL('45s') failed: d=%v err=%v", d, err)
+	}
+}
+
+// TestSkeletonScopeChainAndImportsAcrossPolyglotLanguages 验证Go/TSX/Rust/Python/Swift多语言骨架输出Scope > Method作用域链与顶部关键导入并剥离函数体
+func TestSkeletonScopeChainAndImportsAcrossPolyglotLanguages(t *testing.T) {
+	dir := t.TempDir()
+	mustWrite := func(name, content string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	// 1. TypeScript TSX: class + public async method + private method + imports
+	tsPath := mustWrite("order_service.tsx", `import { db } from "./db";
+import type { Order } from "./types";
+
+export class OrderService {
+  async refundOrder(id: string): Promise<Order> {
+    const secretToken = "never_leak_body";
+    return db.refund(id, secretToken);
+  }
+
+  private secretHelper(): void {
+    return;
+  }
+}
+`)
+	tsImports := extractFileImports(tsPath)
+	if len(tsImports) != 2 || tsImports[0] != "./db" || tsImports[1] != "./types" {
+		t.Fatalf("unexpected TS imports: %v", tsImports)
+	}
+	tsSyms, err := extractSkeleton(tsPath, false)
+	if err != nil {
+		t.Fatalf("extract TS skeleton: %v", err)
+	}
+	foundRefund := false
+	for _, s := range tsSyms {
+		if strings.Contains(s.Signature, "never_leak_body") {
+			t.Fatalf("TS skeleton leaked function body: %+v", s)
+		}
+		if s.Name == "secretHelper" {
+			t.Fatalf("private TS method leaked when includeAll=false: %+v", s)
+		}
+		if s.Name == "refundOrder" && s.ScopeChain == "OrderService > refundOrder" {
+			foundRefund = true
+		}
+	}
+	if !foundRefund {
+		t.Fatalf("expected OrderService > refundOrder in TS skeleton, got %+v", tsSyms)
+	}
+	tsAll, err := extractSkeleton(tsPath, true)
+	if err != nil {
+		t.Fatalf("extract TS skeleton includeAll: %v", err)
+	}
+	foundPrivate := false
+	for _, s := range tsAll {
+		if s.Name == "secretHelper" && s.ScopeChain == "OrderService > secretHelper" {
+			foundPrivate = true
+		}
+	}
+	if !foundPrivate {
+		t.Fatalf("expected OrderService > secretHelper when includeAll=true, got %+v", tsAll)
+	}
+
+	// 2. Rust: use imports + pub struct + impl pub fn + private fn
+	rsPath := mustWrite("ledger.rs", `use std::sync::Arc;
+use tokio::sync::Mutex;
+
+pub struct Ledger {
+    balance: i64,
+}
+
+impl Ledger {
+    pub fn apply_debit(&mut self, cents: i64) -> bool {
+        let internal_secret = cents * 2;
+        self.balance -= internal_secret;
+        true
+    }
+
+    fn internal_check(&self) -> bool {
+        self.balance >= 0
+    }
+}
+`)
+	rsImports := extractFileImports(rsPath)
+	if len(rsImports) != 2 || rsImports[0] != "std::sync::Arc" {
+		t.Fatalf("unexpected Rust imports: %v", rsImports)
+	}
+	rsSyms, err := extractSkeleton(rsPath, false)
+	if err != nil {
+		t.Fatalf("extract Rust skeleton: %v", err)
+	}
+	foundDebit := false
+	for _, s := range rsSyms {
+		if strings.Contains(s.Signature, "internal_secret") {
+			t.Fatalf("Rust skeleton leaked function body: %+v", s)
+		}
+		if s.Name == "internal_check" {
+			t.Fatalf("private Rust fn leaked when includeAll=false: %+v", s)
+		}
+		if s.Name == "apply_debit" && strings.Contains(s.ScopeChain, "Ledger > apply_debit") {
+			foundDebit = true
+		}
+	}
+	if !foundDebit {
+		t.Fatalf("expected Ledger > apply_debit in Rust skeleton, got %+v", rsSyms)
+	}
+
+	// 3. Python: from/import + class + async def method + private _step
+	pyPath := mustWrite("worker.py", `from pathlib import Path
+import json
+
+class BatchWorker:
+    async def process_item(self, item_id: str) -> bool:
+        body_marker = "py_secret_body"
+        return bool(body_marker and item_id)
+
+    def _private_step(self) -> None:
+        pass
+`)
+	pyImports := extractFileImports(pyPath)
+	if len(pyImports) != 2 || pyImports[0] != "pathlib" || pyImports[1] != "json" {
+		t.Fatalf("unexpected Python imports: %v", pyImports)
+	}
+	pySyms, err := extractSkeleton(pyPath, false)
+	if err != nil {
+		t.Fatalf("extract Python skeleton: %v", err)
+	}
+	foundPyMethod := false
+	for _, s := range pySyms {
+		if strings.Contains(s.Signature, "py_secret_body") {
+			t.Fatalf("Python skeleton leaked body: %+v", s)
+		}
+		if s.Name == "_private_step" {
+			t.Fatalf("private Python method leaked when includeAll=false: %+v", s)
+		}
+		if s.Name == "process_item" && s.ScopeChain == "BatchWorker > process_item" {
+			foundPyMethod = true
+		}
+	}
+	if !foundPyMethod {
+		t.Fatalf("expected BatchWorker > process_item in Python skeleton, got %+v", pySyms)
+	}
+
+	// 4. Swift (pure-Go scope-stack fallback): import + public actor + public func
+	swiftPath := mustWrite("wallet.swift", `import Foundation
+
+public actor WalletActor {
+    public func capture(amount: Int) async throws -> Bool {
+        let hiddenBody = amount + 1
+        return hiddenBody > 0
+    }
+
+    private func auditInternal() {}
+}
+`)
+	swiftImports := extractFileImports(swiftPath)
+	if len(swiftImports) != 1 || swiftImports[0] != "Foundation" {
+		t.Fatalf("unexpected Swift imports: %v", swiftImports)
+	}
+	swiftSyms, err := extractSkeleton(swiftPath, false)
+	if err != nil {
+		t.Fatalf("extract Swift skeleton: %v", err)
+	}
+	foundSwiftCapture := false
+	for _, s := range swiftSyms {
+		if strings.Contains(s.Signature, "hiddenBody") {
+			t.Fatalf("Swift skeleton leaked body: %+v", s)
+		}
+		if s.Name == "auditInternal" {
+			t.Fatalf("private Swift method leaked when includeAll=false: %+v", s)
+		}
+		if s.Name == "capture" && s.ScopeChain == "WalletActor > capture" {
+			foundSwiftCapture = true
+		}
+	}
+	if !foundSwiftCapture {
+		t.Fatalf("expected WalletActor > capture in Swift skeleton, got %+v", swiftSyms)
+	}
+
+	// 5. Go: verifies Imports and ScopeChain while preserving receiver Name format
+	goPath := mustWrite("wallet.go", `package wallet
+
+import (
+	"context"
+	"errors"
+)
+
+type WalletService struct{}
+
+func (s *WalletService) FreezeBalance(ctx context.Context, userID int64) error {
+	return errors.New("body")
+}
+`)
+	goImports := extractFileImports(goPath)
+	if len(goImports) != 2 || goImports[0] != "context" || goImports[1] != "errors" {
+		t.Fatalf("unexpected Go imports: %v", goImports)
+	}
+	goSyms, err := extractSkeleton(goPath, false)
+	if err != nil {
+		t.Fatalf("extract Go skeleton: %v", err)
+	}
+	foundGoScope := false
+	for _, s := range goSyms {
+		if s.Name == "*WalletService.FreezeBalance" && s.ScopeChain == "WalletService > FreezeBalance" {
+			foundGoScope = true
+		}
+	}
+	if !foundGoScope {
+		t.Fatalf("expected WalletService > FreezeBalance in Go skeleton, got %+v", goSyms)
+	}
+}
+
+// TestPureGoScopedFallbackMatchesMethodsWithoutCtags 验证在无Ctags环境下纯Go作用域栈仍能准确提取TS与Rust的Scope > Method链
+func TestPureGoScopedFallbackMatchesMethodsWithoutCtags(t *testing.T) {
+	dir := t.TempDir()
+	tsPath := filepath.Join(dir, "pay.ts")
+	tsCode := `export class PaymentGateway {
+  public async charge(cents: number): Promise<boolean> {
+    const raw = cents * 100;
+    return raw > 0;
+  }
+
+  private signRaw(): string {
+    return "sig";
+  }
+}
+`
+	if err := os.WriteFile(tsPath, []byte(tsCode), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	syms, err := extractScopedFallbackSkeleton(tsPath, false)
+	if err != nil {
+		t.Fatalf("fallback TS skeleton: %v", err)
+	}
+	foundCharge := false
+	for _, s := range syms {
+		if s.Name == "signRaw" {
+			t.Fatalf("fallback leaked private TS method: %+v", s)
+		}
+		if s.Name == "charge" && s.ScopeChain == "PaymentGateway > charge" {
+			foundCharge = true
+		}
+	}
+	if !foundCharge {
+		t.Fatalf("fallback missed PaymentGateway > charge: %+v", syms)
+	}
+
+	rsPath := filepath.Join(dir, "store.rs")
+	rsCode := `pub struct Store {}
+
+impl Store {
+    pub fn commit(&self) -> bool {
+        true
+    }
+}
+`
+	if err := os.WriteFile(rsPath, []byte(rsCode), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rsSyms, err := extractScopedFallbackSkeleton(rsPath, false)
+	if err != nil {
+		t.Fatalf("fallback Rust skeleton: %v", err)
+	}
+	foundCommit := false
+	for _, s := range rsSyms {
+		if s.Name == "commit" && s.ScopeChain == "Store > commit" {
+			foundCommit = true
+		}
+	}
+	if !foundCommit {
+		t.Fatalf("fallback missed Store > commit: %+v", rsSyms)
+	}
+}
+
+// TestUsageLogRecordsQueriesRedactsSecretsAndRendersSummary 验证使用日志落盘、凭证脱敏、零命中聚合及清理闭环
+func TestUsageLogRecordsQueriesRedactsSecretsAndRendersSummary(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(t.TempDir(), "usage.jsonl")
+	t.Setenv("ARC_IDX_USAGE_LOG", logPath)
+	t.Setenv("ARC_IDX_NO_USAGE_LOG", "")
+	t.Setenv("ARC_IDX_RUN_MAIN", "")
+	t.Setenv("ARC_AGENT", "claude")
+
+	// 1. 准备包含单文件与符号的临时仓库并禁用标准输出噪音
+	if err := os.MkdirAll(filepath.Join(dir, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	goFile := filepath.Join(dir, "billing.go")
+	goCode := `package billing
+
+type InvoiceService struct{}
+
+func (s *InvoiceService) ChargeOrder(orderID string) error {
+	return nil
+}
+`
+	if err := os.WriteFile(goFile, []byte(goCode), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	captureStdout := func(fn func() error) (string, error) {
+		origStdout := os.Stdout
+		r, w, err := os.Pipe()
+		if err != nil {
+			return "", err
+		}
+		os.Stdout = w
+		runErr := fn()
+		_ = w.Close()
+		os.Stdout = origStdout
+		var buf bytes.Buffer
+		_, _ = io.Copy(&buf, r)
+		_ = r.Close()
+		return buf.String(), runErr
+	}
+
+	// 2. 依次运行 skeleton、命中 search、带敏感词的零命中 search，并触发 flushUsageLog
+	resetUsageMetrics()
+	start := time.Now()
+	_, err := captureStdout(func() error {
+		return cmdSkeleton([]string{"--repo", dir, "billing.go"})
+	})
+	if err != nil {
+		t.Fatalf("cmdSkeleton failed: %v", err)
+	}
+	flushUsageLog("skeleton", []string{"billing.go"}, start, nil)
+
+	resetUsageMetrics()
+	start = time.Now()
+	_, err = captureStdout(func() error {
+		return cmdSearch([]string{"--repo", dir, "--no-index", "ChargeOrder"})
+	})
+	if err != nil {
+		t.Fatalf("cmdSearch hit failed: %v", err)
+	}
+	flushUsageLog("search", []string{"ChargeOrder"}, start, nil)
+
+	resetUsageMetrics()
+	start = time.Now()
+	_, err = captureStdout(func() error {
+		return cmdSearch([]string{"--repo", dir, "--no-index", "sk-secret1234567890abcdef token=supersecret999"})
+	})
+	if err != nil {
+		t.Fatalf("cmdSearch zero-hit failed: %v", err)
+	}
+	flushUsageLog("search", []string{"sk-secret1234567890abcdef token=supersecret999"}, start, nil)
+
+	// 3. 校验原始 JSONL 脱敏不泄露敏感凭证，且不污染目标仓库目录
+	rawBytes, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("read usage log: %v", err)
+	}
+	rawLog := string(rawBytes)
+	if strings.Contains(rawLog, "sk-secret1234567890abcdef") || strings.Contains(rawLog, "supersecret999") {
+		t.Fatalf("usage log leaked unredacted secret: %s", rawLog)
+	}
+	if !strings.Contains(rawLog, "[REDACTED]") {
+		t.Fatalf("expected [REDACTED] marker in usage log: %s", rawLog)
+	}
+
+	// 4. 校验 arc idx usage --format json 与 --format ai-md 聚合统计准确性
+	jsonOut, err := captureStdout(func() error {
+		return cmdUsage([]string{"--days", "7", "--format", "json"})
+	})
+	if err != nil {
+		t.Fatalf("cmdUsage json failed: %v", err)
+	}
+	var report usageReportResponse
+	if err := json.Unmarshal([]byte(jsonOut), &report); err != nil {
+		t.Fatalf("unmarshal usageReportResponse: %v\nraw=%s", err, jsonOut)
+	}
+	if report.TotalCalls != 3 {
+		t.Fatalf("expected 3 total calls, got %d (%+v)", report.TotalCalls, report)
+	}
+	if report.ZeroHitCalls != 1 {
+		t.Fatalf("expected 1 zero-hit call, got %d", report.ZeroHitCalls)
+	}
+	if report.ByAgent["claude"] != 3 {
+		t.Fatalf("expected 3 claude calls, got %+v", report.ByAgent)
+	}
+	if len(report.TopZeroHits) == 0 || !strings.Contains(report.TopZeroHits[0].Query, "[REDACTED]") {
+		t.Fatalf("expected redacted zero-hit query in TopZeroHits, got %+v", report.TopZeroHits)
+	}
+
+	mdOut, err := captureStdout(func() error {
+		return cmdUsage([]string{"--days", "7", "--zero-hits", "--tail", "5"})
+	})
+	if err != nil {
+		t.Fatalf("cmdUsage ai-md failed: %v", err)
+	}
+	if !strings.Contains(mdOut, "## arc idx usage") || !strings.Contains(mdOut, "skeleton") || !strings.Contains(mdOut, "Top Zero-Hit") {
+		t.Fatalf("unexpected usage markdown output:\n%s", mdOut)
+	}
+
+	// 5. 校验 --clear 能够安全清空日志
+	if _, err := captureStdout(func() error {
+		return cmdUsage([]string{"--clear"})
+	}); err != nil {
+		t.Fatalf("cmdUsage --clear failed: %v", err)
+	}
+	if _, err := os.Stat(logPath); !os.IsNotExist(err) {
+		t.Fatalf("expected usage log to be removed after --clear, err=%v", err)
 	}
 }

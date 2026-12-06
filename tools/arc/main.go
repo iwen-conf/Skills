@@ -26,6 +26,7 @@ const usage = "arc %s — unified Arc CLI with local state database\n\n" +
 	"  arc idx files [pattern] [flags] Enumerate candidate files\n" +
 	"  arc idx stats [flags]           Indexed-source statistics\n" +
 	"  arc idx doctor [flags]          Diagnose index health\n" +
+	"  arc idx usage [flags]           Inspect local usage log & latency/zero-hit stats\n" +
 	"  arc idx daemon <action> [flags] Manage code indexer\n" +
 	"  arc index flush [--repo DIR]    Acknowledge outbox only after healthy index\n" +
 	"  arc verify code <catalog|plan|run|explain|gate|snapshot> [flags]  34-technique polyglot code verification\n" +
@@ -58,7 +59,7 @@ var indexCommands = map[string]bool{
 	"index": true, "reindex": true, "search": true, "symbol": true,
 	"symbols": true, "skeleton": true, "impact": true, "ast": true,
 	"struct": true, "files": true, "stats": true, "doctor": true,
-	"watch": true, "daemon": true,
+	"usage": true, "watch": true, "daemon": true,
 }
 var proposedCommands = map[string]bool{
 	"sync": true, "project": true, "repo": true, "workspace": true,
@@ -87,7 +88,7 @@ func selectCommand(args []string) (route, error) {
 			return route{executable: "arc-idx", argv: []string{"help"}}, nil
 		}
 		if len(args) < 2 || !indexCommands[args[1]] {
-			return route{}, errors.New("usage: arc idx <search|symbol|skeleton|impact|files|ast|stats|doctor|index|daemon|watch> [flags]")
+			return route{}, errors.New("usage: arc idx <search|symbol|skeleton|impact|files|ast|stats|doctor|usage|index|daemon|watch> [flags]")
 		}
 		return route{executable: "arc-idx", argv: args[1:]}, nil
 	}

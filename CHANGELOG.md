@@ -1,5 +1,15 @@
 # Changelog
 
+## 2026-12-06 — `arc-idx` Multi-Language Scope-Chain Skeleton, Imports & Local Usage Telemetry
+
+- **Polyglot `Scope > Method` Chains & Key Imports (`tools/arc-idx/skeleton_scope.go`, `skeleton.go`, `skeleton_helpers.go`, `indexer.go`, `tools.go`)**:
+  - Upgraded `arc idx skeleton` to emit top-level key `Imports` (deduplicated, capped at 12 per file) and full parent `ScopeChain` (`OrderService > refundOrder`, `WalletService > FreezeBalance`, `Ledger > apply_debit`, `BatchWorker > process_item`, `WalletActor > capture`, `Service > RPC`) across Go, TypeScript/TSX/JS/ArkTS (`.ets`), Rust, Python, Kotlin, Java, Swift, C/C++, SQL, and Protobuf without leaking function bodies.
+  - Added single-process batch Universal Ctags JSON parsing (`--fields=+neKlsSat --langmap=TypeScript:+.tsx.mts.cts.ets,JavaScript:+.jsx.mjs.cjs`) with automatic zero-dependency Go scope-stack fallback (covering Swift and hosts without Universal Ctags).
+  - Upgraded `arc idx index` (`buildTags`) and `arc idx symbol` with `--fields=+neKlsSat` and extended TypeScript/ArkTS langmaps so `symbol` results also carry `ScopeChain` and `LStart–LEnd` ranges; updated `skills/_shared/handoff.md` and added polyglot + fallback unit tests in `tools/arc-idx/features_test.go`.
+- **Fail-Open Local Usage Telemetry & `arc idx usage` Analyzer (`tools/arc-idx/usage_log.go`, `main.go`, `search.go`, `skeleton.go`, `impact.go`, `tools.go`, `indexer.go`, `output.go`, `tools/arc/main.go`)**:
+  - Added automatic, fail-open JSONL usage logging to `~/.cache/ai-code-index/usage.jsonl` (10 MiB auto-rotation to `.1`, `0o600` permissions, secret redaction for API keys/tokens/passwords, zero pollution of target repo worktrees, opt-out via `ARC_IDX_NO_USAGE_LOG=1`, override via `ARC_IDX_USAGE_LOG`) recording command, repo, auto-detected host agent (`claude`/`codex`/`cursor`/`gemini`/`grok`/`cli`), engine, hit count, output bytes, latency, and exit code.
+  - Added `arc idx usage [--days 14] [--repo DIR] [--zero-hits] [--tail N] [--clear] [--format ai-md|json]` wired through `tools/arc` and `tools/arc-idx` to inspect command volume, P50/P95 latency, engine hit/fallback rates, agent breakdown, and top zero-hit/error queries for continuous optimization.
+
 ## 2026-12-04 — Fine-Grained Review & Verification Profiles (`arc-audit` v5.1.0, `arc-verify` v9.1.0)
 
 - **Clean 6-Skill Boundaries & 4 Explicit `arc-audit` Sub-Modes (`design`, `accept`, `sec-cost`, `arch-ui`)**:

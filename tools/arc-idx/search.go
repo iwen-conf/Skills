@@ -83,6 +83,7 @@ func cmdSearch(args []string) error {
 	res.Query = qstr
 	res.Profile = *profile
 	res.Duration = time.Since(start).Round(time.Millisecond).String()
+	recordUsageMetrics(repo.Root, res.Engine, qstr, *format, *prodOnly, res.MatchCount, 0)
 	return emitSearch(res, *format)
 }
 

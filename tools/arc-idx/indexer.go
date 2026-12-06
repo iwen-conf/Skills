@@ -51,6 +51,7 @@ func cmdIndex(args []string) error {
 					fmt.Printf("index up-to-date (%d files, 0 changed) in %s\n",
 						len(files), time.Since(start).Round(time.Millisecond))
 				}
+				recordUsageMetrics(repo.Root, "zoekt+ctags", "up-to-date", "plain", false, len(files), 0)
 				return nil
 			}
 		}
@@ -85,6 +86,7 @@ func cmdIndex(args []string) error {
 		fmt.Printf("indexed %d files from %s into %s in %s\n",
 			len(files), repo.Root, repo.IndexDir, time.Since(start).Round(time.Millisecond))
 	}
+	recordUsageMetrics(repo.Root, "zoekt+ctags", "", "plain", false, len(files), 0)
 	return nil
 }
 
@@ -199,7 +201,8 @@ func buildTags(repo *Repo, files []string) error {
 	os.Remove(repo.TagsFile)
 	cmd := exec.Command(ctagsBin,
 		"--output-format=json",
-		"--fields=+nKlSz",
+		"--fields=+neKlsSat",
+		"--langmap=TypeScript:+.tsx.mts.cts.ets,JavaScript:+.jsx.mjs.cjs",
 		"--tag-relative=never",
 		"-L", "-",
 		"-f", repo.TagsFile,

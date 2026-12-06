@@ -14,12 +14,14 @@ import (
 	"strings"
 )
 
-// skeletonSymbol 描述单个源码符号的类别、脱敏签名与行号区间
+// skeletonSymbol 描述单个源码符号的类别、作用域链、脱敏签名与行号区间
 type skeletonSymbol struct {
-	// Kind 符号类别（func/method/struct/interface/table等）
+	// Kind 符号类别（func/method/struct/interface/class/table等）
 	Kind string `json:"kind"`
 	// Name 符号名称
 	Name string `json:"name"`
+	// ScopeChain 完整父级作用域链（如 OrderService > refundOrder，顶层符号为空）
+	ScopeChain string `json:"scope_chain,omitempty"`
 	// Signature 不含函数体的声明签名文本
 	Signature string `json:"signature"`
 	// StartLine 起始行号（1-based）
@@ -30,12 +32,14 @@ type skeletonSymbol struct {
 	Exported bool `json:"exported"`
 }
 
-// skeletonFile 描述单个文件的层级分类与提取出的符号骨架列表
+// skeletonFile 描述单个文件的层级分类、顶部关键依赖与提取出的符号骨架列表
 type skeletonFile struct {
 	// Path 仓库相对文件路径
 	Path string `json:"path"`
 	// Layer 权威层级分类（prod/contract/test/doc）
 	Layer string `json:"layer"`
+	// Imports 文件顶部关键依赖模块列表（去重且限量，保留上下文边界）
+	Imports []string `json:"imports,omitempty"`
 	// Symbols 提取出的符号列表
 	Symbols []skeletonSymbol `json:"symbols"`
 }
@@ -113,21 +117,39 @@ func cmdSkeleton(args []string) error {
 		})
 	}
 	sort.Strings(targets)
-	// 3. 逐文件提取符号骨架并输出具名结构体JSON或紧凑Markdown
+	// 3. 批量调用 Universal Ctags 解析非 Go/SQL/Proto 文件并逐文件装配导入与符号骨架
+	var ctagsBatchTargets []string
+	absByRel := make(map[string]string, len(targets))
+	for _, rel := range targets {
+		absPath := filepath.Join(repo.Root, rel)
+		absByRel[rel] = absPath
+		if usesCtagsSkeleton(absPath) {
+			ctagsBatchTargets = append(ctagsBatchTargets, absPath)
+		}
+	}
+	ctagsByAbs := extractCtagsBatch(ctagsBatchTargets, *includeAll)
+
 	var out []skeletonFile
 	totalSymbols := 0
 	for _, rel := range targets {
-		syms, exErr := extractSkeleton(filepath.Join(repo.Root, rel), *includeAll)
+		absPath := absByRel[rel]
+		syms, exErr := extractSkeletonWithCtagsCache(absPath, *includeAll, ctagsByAbs)
 		if exErr != nil || len(syms) == 0 {
 			continue
 		}
 		out = append(out, skeletonFile{
 			Path:    rel,
 			Layer:   pathLayer(rel),
+			Imports: extractFileImports(absPath),
 			Symbols: syms,
 		})
 		totalSymbols += len(syms)
 	}
+	engine := "ast+fallback"
+	if len(ctagsByAbs) > 0 {
+		engine = "ctags+ast"
+	}
+	recordUsageMetrics(repo.Root, engine, strings.Join(positional, ","), *formatMode, false, totalSymbols, 0)
 	if *formatMode == "json" {
 		return emitRawJSON(json.MarshalIndent(skeletonQueryResponse{
 			Targets:     positional,
@@ -140,16 +162,25 @@ func cmdSkeleton(args []string) error {
 	fmt.Fprintf(&b, "## skeleton (%d files, %d symbols)\n\n", len(out), totalSymbols)
 	for _, f := range out {
 		fmt.Fprintf(&b, "### %s [%s]\n", f.Path, f.Layer)
+		if len(f.Imports) > 0 {
+			fmt.Fprintf(&b, "Imports: `%s`\n", strings.Join(f.Imports, "`, `"))
+		}
 		for _, s := range f.Symbols {
-			fmt.Fprintf(&b, "- L%d–L%d `%s` `%s`\n", s.StartLine, s.EndLine, s.Kind, s.Signature)
+			if s.ScopeChain != "" {
+				fmt.Fprintf(&b, "- L%d–L%d `%s` [%s] `%s`\n", s.StartLine, s.EndLine, s.Kind, s.ScopeChain, s.Signature)
+			} else {
+				fmt.Fprintf(&b, "- L%d–L%d `%s` `%s`\n", s.StartLine, s.EndLine, s.Kind, s.Signature)
+			}
 		}
 		b.WriteByte('\n')
 	}
-	fmt.Print(b.String())
+	outText := b.String()
+	addUsageOutputBytes(len(outText))
+	fmt.Print(outText)
 	return nil
 }
 
-// extractSkeleton 根据文件扩展名分派至对应语言的符号骨架解析器
+// extractSkeleton 根据文件扩展名分派至原生AST、Universal Ctags或纯Go作用域栈解析器
 // 请求体
 // absPath 目标文件绝对路径
 // includeAll 是否包含非导出私有符号
@@ -157,19 +188,41 @@ func cmdSkeleton(args []string) error {
 // syms 符号骨架切片
 // err 文件解析错误
 func extractSkeleton(absPath string, includeAll bool) ([]skeletonSymbol, error) {
-	// 1. 按扩展名路由到Go原生AST或SQL/Python/Proto/通用花括号解析器
+	// 1. 复用单文件 Ctags 批缓存路由至统一提取入口
+	var batch map[string][]skeletonSymbol
+	if usesCtagsSkeleton(absPath) {
+		batch = extractCtagsBatch([]string{absPath}, includeAll)
+	}
+	return extractSkeletonWithCtagsCache(absPath, includeAll, batch)
+}
+
+// extractSkeletonWithCtagsCache 结合预计算批量 Ctags 结果执行单文件符号骨架提取与无缝回退
+// 请求体
+// absPath 目标文件绝对路径
+// includeAll 是否包含非导出私有符号
+// ctagsByAbs 预批量解析的绝对路径到符号切片映射
+// 响应体
+// syms 符号骨架切片
+// err 文件解析错误
+func extractSkeletonWithCtagsCache(
+	absPath string,
+	includeAll bool,
+	ctagsByAbs map[string][]skeletonSymbol,
+) ([]skeletonSymbol, error) {
+	// 1. Go/SQL/Proto 直接走高精度原生解析器，其余语言优先用 Universal Ctags 并在无结果时回退纯 Go 作用域栈
 	ext := strings.ToLower(filepath.Ext(absPath))
 	switch ext {
 	case ".go":
 		return extractGoSkeleton(absPath, includeAll)
 	case ".sql":
 		return extractSQLSkeleton(absPath)
-	case ".py":
-		return extractPythonSkeleton(absPath, includeAll)
 	case ".proto":
 		return extractProtoSkeleton(absPath)
 	default:
-		return extractBraceLangSkeleton(absPath, includeAll)
+		if syms := lookupCtagsBatch(ctagsByAbs, absPath); len(syms) > 0 {
+			return syms, nil
+		}
+		return extractScopedFallbackSkeleton(absPath, includeAll)
 	}
 }
 
@@ -198,21 +251,25 @@ func extractGoSkeleton(absPath string, includeAll bool) ([]skeletonSymbol, error
 			}
 			kind := "func"
 			name := d.Name.Name
+			scopeChain := ""
 			if d.Recv != nil && len(d.Recv.List) > 0 {
 				kind = "method"
-				name = formatNode(fset, d.Recv.List[0].Type) + "." + d.Name.Name
+				recvText := formatNode(fset, d.Recv.List[0].Type)
+				name = recvText + "." + d.Name.Name
+				scopeChain = formatScopeChain(cleanGoReceiverType(recvText), d.Name.Name)
 			}
 			sigDecl := *d
 			sigDecl.Body = nil
 			sigDecl.Doc = nil
 			sig := strings.TrimSpace(formatNode(fset, &sigDecl))
 			syms = append(syms, skeletonSymbol{
-				Kind:      kind,
-				Name:      name,
-				Signature: sig,
-				StartLine: fset.Position(d.Pos()).Line,
-				EndLine:   fset.Position(d.End()).Line,
-				Exported:  exported,
+				Kind:       kind,
+				Name:       name,
+				ScopeChain: scopeChain,
+				Signature:  sig,
+				StartLine:  fset.Position(d.Pos()).Line,
+				EndLine:    fset.Position(d.End()).Line,
+				Exported:   exported,
 			})
 		case *ast.GenDecl:
 			if d.Tok != token.TYPE {

@@ -17,14 +17,17 @@ import (
 
 // symbolEntry mirrors the ctags JSON line format we care about.
 type symbolEntry struct {
-	Name      string `json:"name"`
-	Path      string `json:"path"`
-	Line      int    `json:"line"`
-	Kind      string `json:"kind"`
-	Language  string `json:"language,omitempty"`
-	Scope     string `json:"scope,omitempty"`
-	ScopeKind string `json:"scopeKind,omitempty"`
-	Signature string `json:"signature,omitempty"`
+	Name       string `json:"name"`
+	Path       string `json:"path"`
+	Line       int    `json:"line"`
+	EndLine    int    `json:"end,omitempty"`
+	Kind       string `json:"kind"`
+	Language   string `json:"language,omitempty"`
+	Scope      string `json:"scope,omitempty"`
+	ScopeKind  string `json:"scopeKind,omitempty"`
+	ScopeChain string `json:"scope_chain,omitempty"`
+	Access     string `json:"access,omitempty"`
+	Signature  string `json:"signature,omitempty"`
 }
 
 func cmdSymbol(args []string) error {
@@ -72,6 +75,9 @@ func cmdSymbol(args []string) error {
 			continue
 		}
 		e.Path = normalizeTagPath(e.Path, repo.Root)
+		if e.Scope != "" {
+			e.ScopeChain = formatScopeChain(e.Scope, e.Name)
+		}
 		if needle != "" {
 			if *exact && e.Name != needle {
 				continue
@@ -91,6 +97,7 @@ func cmdSymbol(args []string) error {
 			break
 		}
 	}
+	recordUsageMetrics(repo.Root, "ctags", needle, *format, false, len(out), 0)
 	if *format == "json" {
 		return emitRawJSON(json.MarshalIndent(symbolQueryResponse{Query: needle, Count: len(out), Symbols: out}, "", "  "))
 	}
@@ -101,12 +108,20 @@ func cmdSymbol(args []string) error {
 		if e.Signature != "" {
 			fmt.Fprintf(&b, "`%s`", e.Signature)
 		}
-		if e.Scope != "" {
+		if e.ScopeChain != "" {
+			fmt.Fprintf(&b, " [%s]", e.ScopeChain)
+		} else if e.Scope != "" {
 			fmt.Fprintf(&b, " (in %s %s)", e.ScopeKind, e.Scope)
 		}
-		fmt.Fprintf(&b, " — %s:%d\n", e.Path, e.Line)
+		if e.EndLine > e.Line {
+			fmt.Fprintf(&b, " — %s:%d–%d\n", e.Path, e.Line, e.EndLine)
+		} else {
+			fmt.Fprintf(&b, " — %s:%d\n", e.Path, e.Line)
+		}
 	}
-	fmt.Print(b.String())
+	md := b.String()
+	addUsageOutputBytes(len(md))
+	fmt.Print(md)
 	return nil
 }
 
@@ -187,6 +202,7 @@ func cmdAst(args []string) error {
 			Lines: ev.Lines,
 		})
 	}
+	recordUsageMetrics(repo.Root, "ast-grep", *lang+":"+pattern, *format, false, len(matches), 0)
 	if *format == "json" {
 		return emitRawJSON(json.MarshalIndent(astQueryResponse{Pattern: pattern, Lang: *lang, Count: len(matches), Matches: matches}, "", "  "))
 	}
@@ -195,7 +211,9 @@ func cmdAst(args []string) error {
 	for _, mt := range matches {
 		fmt.Fprintf(&b, "### %s:%d\n```%s\n%s\n```\n\n", mt.File, mt.Line, *lang, strings.TrimRight(mt.Lines, "\n"))
 	}
-	fmt.Print(b.String())
+	md := b.String()
+	addUsageOutputBytes(len(md))
+	fmt.Print(md)
 	return nil
 }
 
@@ -240,12 +258,16 @@ func cmdFiles(args []string) error {
 		}
 	}
 	sort.Strings(out)
+	recordUsageMetrics(repo.Root, "walk", strings.Join(positional, ","), *format, false, len(out), 0)
 	if *format == "json" {
 		return emitRawJSON(json.MarshalIndent(filesListResponse{Profile: *profile, Count: len(out), Files: out}, "", "  "))
 	}
+	totalBytes := 0
 	for _, f := range out {
 		fmt.Println(f)
+		totalBytes += len(f) + 1
 	}
+	addUsageOutputBytes(totalBytes)
 	return nil
 }
 
@@ -296,6 +318,7 @@ func cmdStats(args []string) error {
 		total.Files++
 		total.Lines += lines
 	}
+	recordUsageMetrics(repo.Root, "walk", orDefault(*profile, "all"), *format, false, total.Files, 0)
 	if *format == "json" {
 		return emitRawJSON(json.MarshalIndent(statsQueryResponse{Profile: *profile, Total: total, ByExtension: stats}, "", "  "))
 	}
@@ -310,6 +333,8 @@ func cmdStats(args []string) error {
 		fmt.Fprintf(&b, "| %s | %d | %d |\n", k, stats[k].Files, stats[k].Lines)
 	}
 	fmt.Fprintf(&b, "| **total** | **%d** | **%d** |\n", total.Files, total.Lines)
-	fmt.Print(b.String())
+	md := b.String()
+	addUsageOutputBytes(len(md))
+	fmt.Print(md)
 	return nil
 }

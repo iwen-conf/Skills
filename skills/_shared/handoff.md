@@ -12,12 +12,13 @@ Rebuild once via `arc idx index --quiet` only if `healthy: false` or `index_stal
 
 | Command | Purpose | When to Use |
 |---|---|---|
-| `arc idx skeleton <paths...> [--all] [--format ai-md\|json]` | Public types, interfaces, structs, functions, SQL tables & line ranges **without bodies** (~80% token savings) | First look at any module/directory before reading full source |
+| `arc idx skeleton <paths...> [--all] [--format ai-md\|json]` | Public types, interfaces, structs, functions, `Scope > Method` chains, top-level `Imports`, SQL tables & line ranges **without bodies** (~80% token savings across Go/TS/TSX/Rust/Python/Kotlin/Swift/ArkTS) | First look at any module/directory before reading full source |
 | `arc idx symbol <name> [--kind K] [--lang L] [--exact]` | Exact symbol definitions & signatures | Jump directly to definition |
 | `arc idx impact <entity> [--prod-only] [--format ai-md\|json]` | Reverse coupling scan: SQL tables/FKs/status/amount cols, ORM models, HTTP routes, MQ topics & `world_flags` | Before schema/API edits, refactoring, or authoring `*.story.yaml` |
 | `arc idx search '<query>' [--prod-only] [--context 3]` | Authority-ranked search (`prod > contract > test > doc`) via Zoekt | Trace production callers, literals, error strings, SQL fragments |
 | `arc idx ast --lang <L> '<pattern>' [paths...]` | Structural AST match via ast-grep | Locate risky code shapes or exact call patterns |
 | `arc idx files [pattern]` / `arc idx stats` | Candidate file inventory & LOC breakdown | Architecture mapping & hotspot detection |
+| `arc idx usage [--days 14] [--zero-hits] [--tail 20]` | Local usage telemetry (`~/.cache/ai-code-index/usage.jsonl`): calls, P50/P95 latency, engines, agents & zero-hit/error queries | Review real query patterns & prioritize future `arc idx` optimizations |
 
 - **Query Ladder**: `skeleton` -> `symbol --exact` -> `impact --prod-only` -> `search --prod-only` -> `ast` -> host fallback (`rg`/`grep` **only** if `arc` fails after 1 repair; label `fallback:<tool>`). Zero hits -> relax exact -> case-insensitive -> substring -> report `not found (queries: ...)` (never invent symbols/columns).
 - **8-Row Impact Checklist** (mandatory before changing public signatures, schemas, DTOs, or contracts):

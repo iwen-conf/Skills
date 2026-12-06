@@ -87,3 +87,35 @@ type daemonStatusResponse struct {
 	// StaleIndex 源码修改时间是否晚于索引时间
 	StaleIndex bool `json:"stale_index"`
 }
+
+// usageReportResponse 描述 arc idx usage --format json 的使用遥测聚合响应
+type usageReportResponse struct {
+	// LogPath 本地 usage.jsonl 路径
+	LogPath string `json:"log_path"`
+	// Days 统计时间窗口天数（0表示全部历史）
+	Days int `json:"days"`
+	// TotalCalls 总调用次数
+	TotalCalls int `json:"total_calls"`
+	// ZeroHitCalls 查询类零命中次数
+	ZeroHitCalls int `json:"zero_hit_calls"`
+	// ErrorCalls 非零退出报错次数
+	ErrorCalls int `json:"error_calls"`
+	// TotalOutputBytes 累计标准输出字节数
+	TotalOutputBytes int64 `json:"total_output_bytes"`
+	// EstTokens 估算消耗Token总量
+	EstTokens int64 `json:"est_tokens"`
+	// P50MS 中位耗时毫秒数
+	P50MS int64 `json:"p50_ms"`
+	// P95MS 95分位耗时毫秒数
+	P95MS int64 `json:"p95_ms"`
+	// ByCommand 按子命令聚合的调用统计列表
+	ByCommand []usageCommandStat `json:"by_command,omitempty"`
+	// ByEngine 按后端引擎分布的调用计数
+	ByEngine map[string]int `json:"by_engine,omitempty"`
+	// ByAgent 按调用方Agent宿主分布的调用计数
+	ByAgent map[string]int `json:"by_agent,omitempty"`
+	// TopZeroHits 高频零命中或报错查询清单
+	TopZeroHits []usageMissItem `json:"top_zero_hits,omitempty"`
+	// Recent 最近若干条原始使用日志记录
+	Recent []usageLogEntry `json:"recent,omitempty"`
+}

@@ -25,8 +25,9 @@ func emitRawJSON(raw []byte, marshalErr error) error {
 	if marshalErr != nil {
 		return marshalErr
 	}
-	// 2. 还原HTML尖括号与和号转义并追加换行写入标准输出
+	// 2. 还原HTML尖括号与和号转义并追加换行写入标准输出，同步记录输出字节数
 	clean := []byte(htmlUnescaper.Replace(string(append(raw, '\n'))))
+	addUsageOutputBytes(len(clean))
 	_, err := os.Stdout.Write(clean)
 	return err
 }

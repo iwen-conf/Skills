@@ -134,11 +134,15 @@ func cmdImpact(args []string) error {
 	if err != nil {
 		return err
 	}
-	// 3. 按请求格式输出结构化报告
+	// 3. 记录使用日志指标并按请求格式输出结构化报告
+	hitCount := len(report.SQLTables) + len(report.ORMModels) + len(report.Routes) + len(report.AsyncTopics) + len(report.ProdReferences)
+	recordUsageMetrics(repo.Root, "impact-scanner", positional[0], *formatMode, *prodOnly, hitCount, 0)
 	if *formatMode == "json" {
 		return emitRawJSON(json.MarshalIndent(report, "", "  "))
 	}
-	fmt.Print(renderImpactMarkdown(report))
+	md := renderImpactMarkdown(report)
+	addUsageOutputBytes(len(md))
+	fmt.Print(md)
 	return nil
 }
 

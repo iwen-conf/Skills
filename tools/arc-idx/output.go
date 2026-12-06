@@ -20,7 +20,9 @@ func emitSearch(res *searchResult, format string) error {
 		res.FileCount, res.MatchCount, res.Duration, res.Engine)
 	if res.FileCount == 0 {
 		b.WriteString("No matches. Try a broader query, another profile, or `arc idx doctor` if results look incomplete.\n")
-		fmt.Print(b.String())
+		out := b.String()
+		addUsageOutputBytes(len(out))
+		fmt.Print(out)
 		return nil
 	}
 	for _, f := range res.Files {
@@ -43,6 +45,8 @@ func emitSearch(res *searchResult, format string) error {
 		}
 		b.WriteString("```\n\n")
 	}
-	fmt.Print(b.String())
+	out := b.String()
+	addUsageOutputBytes(len(out))
+	fmt.Print(out)
 	return nil
 }

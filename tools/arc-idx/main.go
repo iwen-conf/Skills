@@ -11,6 +11,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"time"
 )
 
 const version = "2.0.0"
@@ -31,6 +32,7 @@ Usage:
   arc idx files    [pattern] [--profile P] [--format plain|json]   list candidate files
   arc idx stats    [--profile P] [--format json|ai-md]             language/LOC inventory
   arc idx doctor   [--format json|ai-md]                           tool + index health report
+  arc idx usage    [--days N] [--repo DIR] [--zero-hits] [--tail N] [--clear] [--format json|ai-md]
   arc idx watch    [--ttl MIN] [--mem MB]              foreground incremental indexer
   arc idx daemon   start|stop|status|restart           background indexer lifecycle
   arc version
@@ -54,6 +56,8 @@ func main() {
 		}
 	}
 
+	resetUsageMetrics()
+	start := time.Now()
 	var err error
 	switch cmd {
 	case "index", "reindex":
@@ -74,6 +78,8 @@ func main() {
 		err = cmdStats(args)
 	case "doctor":
 		err = cmdDoctor(args)
+	case "usage":
+		err = cmdUsage(args)
 	case "watch":
 		err = cmdWatch(args)
 	case "daemon":
@@ -87,6 +93,7 @@ func main() {
 		fmt.Fprintf(os.Stderr, usage, version)
 		os.Exit(2)
 	}
+	flushUsageLog(cmd, args, start, err)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "arc idx %s: %v\n", cmd, err)
 		os.Exit(1)

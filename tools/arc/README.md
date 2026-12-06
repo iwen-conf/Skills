@@ -27,7 +27,7 @@ uses the existing official `tursogo` driver; no Turso Cloud connection is requir
 | Command | Behavior |
 |---|---|
 | `arc idx search`, `symbol`, `ast`, `files`, `stats`, `skeleton`, `impact` | Existing code intelligence |
-| `arc idx index`, `doctor`, `daemon` | Code index maintenance |
+| `arc idx index`, `doctor`, `daemon`, `usage` | Code index maintenance & local usage telemetry |
 | `arc verify <action>` | 6D Storyline business model, play, explain, gate & snapshot |
 | `arc verify code <catalog\|plan\|run\|explain\|gate\|snapshot>` | 26-technique code-level testing, 8-metric coverage & immutable receipts |
 | `arc db status` | JSON status for active `.arc/arc.db` |
