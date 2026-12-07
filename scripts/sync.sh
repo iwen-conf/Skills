@@ -9,7 +9,7 @@ PROFILES="$ROOT/hosts/host_profiles.json"
 usage() {
   cat <<'EOF'
 usage: sync.sh [--check] [--prune-extra]
-  (no args)      Sync the 6 skills across claude, codex, grok, and gemini (retains third-party user skills)
+  (no args)      Sync declared installed hosts; preserve third-party skills and unique backups
   --prune-extra  Also archive non-core / unlisted third-party skills into ~/.agents/skills-backup-<timestamp>
   --check        Verify YAML frontmatter, openai.yaml bounds, line budgets, links, script syntax/exec bits, external pins, and host mounts
 EOF

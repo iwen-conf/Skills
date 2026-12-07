@@ -1,0 +1,426 @@
+meta:
+  name: arc-testenv-and-task-closure
+  title: TursoDB 测试基线与任务闭环状态机
+  version: 1
+actors:
+  developer_agent:
+    kind: human
+  verify_agent:
+    kind: system
+  audit_agent:
+    kind: human
+  system:
+    kind: system
+events:
+  init_turso_baseline:
+    source: actor
+  verify_turso_seed:
+    source: actor
+  archive_baseline:
+    source: actor
+  baseline_timeout:
+    source: timer
+    after: "24h"
+  create_task:
+    source: actor
+  start_task:
+    source: actor
+  submit_verify:
+    source: actor
+  pass_verify:
+    source: actor
+  block_task:
+    source: actor
+  resume_task:
+    source: actor
+  cancel_task:
+    source: actor
+  task_timeout:
+    source: timer
+    after: "30m"
+resources:
+  baseline_lock: TursoDB 统一基线与检查点写锁
+  task_slot: 执行任务写范围槽位
+variables:
+  seed_verified:
+    init: 0
+    min: 0
+    max: 1
+  resume_budget:
+    init: 1
+    min: 0
+    max: 1
+requirements:
+  REQ-01: 首次建库须通过 TursoDB 非空基线校验，超时或归档时正确释放基线锁
+  REQ-02: 研发任务经独立验证收敛至 done，异常阻塞在预算内恢复或超时/取消收敛至 cancelled
+entities:
+  testenv_baseline:
+    states:
+      - uninitialized
+      - seeded_verified
+      - archived
+    initial: uninitialized
+    terminal:
+      - archived
+    created_by:
+      event: init_turso_baseline
+      actor: developer_agent
+      acquires:
+        - baseline_lock
+    transitions:
+      - id: TB1
+        from: uninitialized
+        event: verify_turso_seed
+        actor: verify_agent
+        to: seeded_verified
+        kind: normal
+        effects:
+          seed_verified: 1
+      - id: TB2
+        from: seeded_verified
+        event: archive_baseline
+        actor: audit_agent
+        to: archived
+        kind: normal
+        releases:
+          - baseline_lock
+        feedback: 基线验收完成并归档释放锁
+      - id: TB3
+        from: uninitialized
+        event: archive_baseline
+        actor: audit_agent
+        to: archived
+        kind: exception
+        releases:
+          - baseline_lock
+        feedback: 空基线校验失败并归档释放锁
+      - id: TB4
+        from: uninitialized
+        event: baseline_timeout
+        actor: system
+        to: archived
+        kind: exception
+        releases:
+          - baseline_lock
+      - id: TB5
+        from: seeded_verified
+        event: baseline_timeout
+        actor: system
+        to: archived
+        kind: exception
+        releases:
+          - baseline_lock
+    ignores:
+      - event: init_turso_baseline
+        states:
+          - "@others"
+        reason: 幂等初始化统一 .arc/arc.db
+      - event: verify_turso_seed
+        states:
+          - "@others"
+        reason: 非未初始化态忽略重复种子校验
+      - event: archive_baseline
+        states:
+          - "@terminal"
+        reason: 终态归档幂等忽略
+      - event: baseline_timeout
+        states:
+          - "@terminal"
+        reason: 终态基线忽略迟到超时事件
+    race_policy:
+      uninitialized: 仓库排他锁 .arc/arc.lock 串行化初始化与校验
+      seeded_verified: 基线检查点晋升与归档在 .arc/arc.lock 内串行裁决
+    fields:
+      db_status:
+        writers:
+          - TB1
+          - TB2
+          - TB3
+          - TB4
+          - TB5
+        readers:
+          - "@arc-wave status"
+  arc_task:
+    states:
+      - ready
+      - running
+      - verifying
+      - blocked
+      - done
+      - cancelled
+    initial: ready
+    terminal:
+      - done
+      - cancelled
+    created_by:
+      event: create_task
+      actor: developer_agent
+      acquires:
+        - task_slot
+    transitions:
+      - id: TK1
+        from: ready
+        event: start_task
+        actor: developer_agent
+        to: running
+        kind: normal
+        feedback: 任务进入执行态
+      - id: TK2
+        from: running
+        event: submit_verify
+        actor: developer_agent
+        to: verifying
+        kind: normal
+        feedback: 提交独立验证与实跑验收
+      - id: TK3
+        from: verifying
+        event: pass_verify
+        actor: verify_agent
+        to: done
+        kind: normal
+        releases:
+          - task_slot
+      - id: TK4
+        from: running
+        event: block_task
+        actor: developer_agent
+        to: blocked
+        kind: exception
+        feedback: 记录阻塞上下文与交接说明
+      - id: TK5
+        from: blocked
+        event: resume_task
+        actor: developer_agent
+        to: running
+        kind: normal
+        guard: "resume_budget >= 1"
+        effects:
+          resume_budget: "-1"
+        feedback: 解除阻塞并恢复执行
+      - id: TK6
+        from: ready
+        event: cancel_task
+        actor: developer_agent
+        to: cancelled
+        kind: exception
+        releases:
+          - task_slot
+        feedback: 取消未启动任务
+      - id: TK7
+        from: ready
+        event: task_timeout
+        actor: system
+        to: cancelled
+        kind: exception
+        releases:
+          - task_slot
+      - id: TK8
+        from: running
+        event: task_timeout
+        actor: system
+        to: cancelled
+        kind: exception
+        releases:
+          - task_slot
+      - id: TK9
+        from: verifying
+        event: task_timeout
+        actor: system
+        to: cancelled
+        kind: exception
+        releases:
+          - task_slot
+      - id: TK10
+        from: blocked
+        event: cancel_task
+        actor: developer_agent
+        to: cancelled
+        kind: exception
+        releases:
+          - task_slot
+        feedback: 终止不可恢复的阻塞任务
+      - id: TK11
+        from: blocked
+        event: task_timeout
+        actor: system
+        to: cancelled
+        kind: exception
+        releases:
+          - task_slot
+    ignores:
+      - event: create_task
+        states:
+          - "@others"
+        reason: arc task create 幂等键保护
+      - event: start_task
+        states:
+          - "@others"
+        reason: CAS expected-version 拒绝重复启动
+      - event: submit_verify
+        states:
+          - "@others"
+        reason: CAS 拒绝非执行态提审
+      - event: pass_verify
+        states:
+          - "@others"
+        reason: 仅 verifying 态允许绑定收据完结
+      - event: block_task
+        states:
+          - "@others"
+        reason: 仅 running 态记录阻塞
+      - event: resume_task
+        states:
+          - "@others"
+        reason: 仅 blocked 态在恢复预算内允许恢复
+      - event: cancel_task
+        states:
+          - "@others"
+        reason: 终态或验证中忽略重复取消
+      - event: task_timeout
+        states:
+          - "@terminal"
+        reason: 终态任务忽略迟到超时事件
+    race_policy:
+      ready: arc_tasks 乐观锁 version CAS 裁决启动与取消
+      running: arc_tasks 乐观锁 version CAS 裁决提审、阻塞与超时
+      verifying: arc_tasks 乐观锁 version CAS 裁决收据完结与超时
+      blocked: arc_tasks 乐观锁 version CAS 裁决恢复、取消与超时
+    fields:
+      status:
+        writers:
+          - TK1
+          - TK2
+          - TK3
+          - TK4
+          - TK5
+          - TK6
+          - TK7
+          - TK8
+          - TK9
+          - TK10
+          - TK11
+        readers:
+          - "@arc task show"
+scenarios:
+  S1_baseline_verify_archive:
+    type: normal
+    entity: testenv_baseline
+    req:
+      - REQ-01
+    steps:
+      - TB1
+      - TB2
+  S2_baseline_abort:
+    type: exception
+    entity: testenv_baseline
+    req:
+      - REQ-01
+    steps:
+      - TB3
+  S3_baseline_timeout:
+    type: exception
+    entity: testenv_baseline
+    req:
+      - REQ-01
+    steps:
+      - TB4
+  S4_baseline_verified_timeout:
+    type: exception
+    entity: testenv_baseline
+    req:
+      - REQ-01
+    steps:
+      - TB1
+      - TB5
+  S5_task_happy_done:
+    type: normal
+    entity: arc_task
+    req:
+      - REQ-02
+    steps:
+      - TK1
+      - TK2
+      - TK3
+  S6_task_block_resume_done:
+    type: exception
+    entity: arc_task
+    req:
+      - REQ-02
+    steps:
+      - TK1
+      - TK4
+      - TK5
+      - TK2
+      - TK3
+  S7_task_ready_cancel:
+    type: exception
+    entity: arc_task
+    req:
+      - REQ-02
+    steps:
+      - TK6
+  S8_task_ready_timeout:
+    type: exception
+    entity: arc_task
+    req:
+      - REQ-02
+    steps:
+      - TK7
+  S9_task_running_timeout:
+    type: exception
+    entity: arc_task
+    req:
+      - REQ-02
+    steps:
+      - TK1
+      - TK8
+  S10_task_verify_timeout:
+    type: exception
+    entity: arc_task
+    req:
+      - REQ-02
+    steps:
+      - TK1
+      - TK2
+      - TK9
+  S11_task_blocked_cancel:
+    type: exception
+    entity: arc_task
+    req:
+      - REQ-02
+    steps:
+      - TK1
+      - TK4
+      - TK10
+  S12_task_blocked_timeout:
+    type: exception
+    entity: arc_task
+    req:
+      - REQ-02
+    steps:
+      - TK1
+      - TK4
+      - TK11
+invariants:
+  - id: INV-1
+    desc: 归档基线不可回退
+    when:
+      testenv_baseline:
+        - archived
+    then:
+      testenv_baseline:
+        - archived
+  - id: INV-2
+    desc: 恢复预算非负且不超过初始上限
+    expr: "resume_budget >= 0 and resume_budget <= 1"
+liveness:
+  - id: LIVE-1
+    desc: 阻塞任务必然最终收敛到终态 done 或 cancelled
+    when:
+      arc_task:
+        - blocked
+    leads_to:
+      arc_task:
+        - done
+        - cancelled
+waivers: []

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -14,11 +16,16 @@ SYNC_SH = REPO_ROOT / "scripts" / "sync.sh"
 
 
 def run_cmd(cwd: Path, *cmd: str) -> subprocess.CompletedProcess[str]:
+    # Existing feature fixtures authorize their whole temp repo; scope-negative cases are separate.
+    if cmd[:3] == ("bash", str(GATE_SH), "start"):
+        scope = cwd / ".arc/fixture-scope.txt"
+        scope.parent.mkdir(parents=True, exist_ok=True)
+        scope.write_text("*\n")
+        cmd = (*cmd, "--scope", str(scope))
     return subprocess.run(
         list(cmd),
         cwd=str(cwd),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        capture_output=True,
         text=True,
         check=False,
     )
@@ -119,7 +126,16 @@ def test_gate_go_comments_respects_iwen_vs_external_repo_boundary(
     assert run_cmd(ext_repo, "git", "add", ".").returncode == 0
     assert run_cmd(ext_repo, "git", "commit", "-m", "init").returncode == 0
     assert (
-        run_cmd(ext_repo, "bash", str(GATE_SH), "start", "--task", "ext").returncode
+        run_cmd(
+            ext_repo,
+            "bash",
+            str(GATE_SH),
+            "start",
+            "--task",
+            "ext",
+            "--require-check",
+            "go-comments",
+        ).returncode
         == 0
     )
 
@@ -215,3 +231,181 @@ def test_sync_check_passes_on_live_repo() -> None:
     res = run_cmd(REPO_ROOT, "bash", str(SYNC_SH), "--check")
     assert res.returncode == 0, res.stdout + res.stderr
     assert "OK: validated 6 lean skills" in res.stdout
+
+
+def _read_frontmatter_description(skill_path: Path) -> str:
+    lines = skill_path.read_text(encoding="utf-8").splitlines()
+    assert len(lines) <= 80, f"{skill_path} exceeds 80-line budget ({len(lines)})"
+    for line in lines[1:10]:
+        if line.startswith("description:"):
+            desc = json.loads(line.split("description:", 1)[1].strip())
+            assert isinstance(desc, str)
+            assert "<" not in desc and ">" not in desc
+            return desc
+    raise AssertionError(f"missing frontmatter description in {skill_path}")
+
+
+def test_high_leverage_playbooks_and_skill_contracts() -> None:
+    for skill_md in sorted((REPO_ROOT / "skills").glob("*/SKILL.md")):
+        _read_frontmatter_description(skill_md)
+
+    code_skill = REPO_ROOT / "skills" / "arc-code" / "SKILL.md"
+    code_desc = _read_frontmatter_description(code_skill)
+    code_body = code_skill.read_text(encoding="utf-8")
+    assert "100x faster" in code_desc
+    assert "delete half the codebase" in code_desc
+    assert "references/refactor-and-db.md" in code_body
+
+    verify_skill = REPO_ROOT / "skills" / "arc-verify" / "SKILL.md"
+    verify_desc = _read_frontmatter_description(verify_skill)
+    verify_body = verify_skill.read_text(encoding="utf-8")
+    for token in (
+        "历史Bug转属性测试",
+        "property test",
+        "隐式不变量",
+        "implicit invariants",
+        "counterexamples",
+    ):
+        assert token in verify_desc, f"missing {token!r} in arc-verify description"
+    assert "references/code-testing-catalog.md" in verify_body
+    assert "references/formal-and-conformance.md" in verify_body
+
+    plan_desc = _read_frontmatter_description(
+        REPO_ROOT / "skills" / "arc-plan" / "SKILL.md"
+    )
+    assert "隐式不变量" in plan_desc
+    assert "implicit invariants" in plan_desc
+
+    audit_desc = _read_frontmatter_description(
+        REPO_ROOT / "skills" / "arc-audit" / "SKILL.md"
+    )
+    assert "代码瘦身" in audit_desc
+    assert "删冗余代码" in audit_desc
+
+    refactor_doc = (
+        REPO_ROOT / "skills" / "arc-code" / "references" / "refactor-and-db.md"
+    ).read_text(encoding="utf-8")
+    for token in (
+        "make this 100x faster",
+        "Before -> After",
+        "differential",
+        "delete half the codebase without breaking anything",
+        "Bucket A",
+        "Bucket B",
+        "Bucket C",
+        "--allow-delete",
+        "--forbid-pattern",
+    ):
+        assert token in refactor_doc, f"missing {token!r} in refactor-and-db.md"
+
+    catalog_doc = (
+        REPO_ROOT / "skills" / "arc-verify" / "references" / "code-testing-catalog.md"
+    ).read_text(encoding="utf-8")
+    for token in (
+        "turn every bug we've ever fixed into a property test",
+        "git log",
+        "seed",
+        "FAIL",
+    ):
+        assert token in catalog_doc, f"missing {token!r} in code-testing-catalog.md"
+
+    formal_doc = (
+        REPO_ROOT / "skills" / "arc-verify" / "references" / "formal-and-conformance.md"
+    ).read_text(encoding="utf-8")
+    for token in (
+        "find all implicit invariants, formally prove them or find counterexamples",
+        "PROVED",
+        "REFUTED",
+        "BLOCKED",
+        "SPECIFICATION_GAP",
+    ):
+        assert token in formal_doc, f"missing {token!r} in formal-and-conformance.md"
+
+    audit_doc = (
+        REPO_ROOT / "skills" / "arc-audit" / "references" / "appsec-and-review.md"
+    ).read_text(encoding="utf-8")
+    for token in ("Bucket A", "Bucket B", "Bucket C"):
+        assert token in audit_doc, f"missing {token!r} in appsec-and-review.md"
+
+
+def prepare_bun_gate(repo: Path, with_tests: bool = True) -> None:
+    init_git_repo(repo)
+    (repo / "package.json").write_text(
+        json.dumps({"scripts": {"test": "bun test --pass-with-no-tests"}})
+    )
+    (repo / "value.mjs").write_text("export const value = 1;\n")
+    if with_tests:
+        (repo / "value.test.mjs").write_text(
+            'import { test, expect } from "bun:test";\n'
+            'import { writeFileSync } from "node:fs";\n'
+            'import { value } from "./value.mjs";\n'
+            'test("declared runner executes", () => {\n'
+            "  expect(value).toBe(2);\n"
+            '  writeFileSync(".arc/bun-executed.txt", "executed");\n'
+            "});\n"
+        )
+    assert run_cmd(repo, "git", "add", ".").returncode == 0
+    assert run_cmd(repo, "git", "commit", "-m", "fixture").returncode == 0
+    assert (
+        run_cmd(
+            repo,
+            "bash",
+            str(GATE_SH),
+            "start",
+            "--task",
+            "bun",
+            "--require-check",
+            "tests",
+        ).returncode
+        == 0
+    )
+    (repo / "value.mjs").write_text("export const value = 2;\n")
+
+
+def test_gate_runs_declared_bun_script_without_vitest(tmp_path: Path) -> None:
+    assert shutil.which("bun"), "actual Bun is required for this regression"
+    prepare_bun_gate(tmp_path)
+    result = run_cmd(tmp_path, "bash", str(GATE_SH), "check", "--task", "bun")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "tests(js): PASS" in result.stdout
+    assert (tmp_path / ".arc/bun-executed.txt").read_text() == "executed"
+
+
+def test_gate_declared_bun_missing_is_not_pass(tmp_path: Path) -> None:
+    prepare_bun_gate(tmp_path)
+    environment = dict(os.environ)
+    environment["PATH"] = os.pathsep.join(
+        path
+        for path in os.environ["PATH"].split(os.pathsep)
+        if not (Path(path) / "bun").is_file()
+    )
+    result = subprocess.run(
+        ["bash", str(GATE_SH), "check", "--task", "bun"],
+        cwd=tmp_path,
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "tests(js): NOT_RUN(bun not installed" in result.stdout
+    assert not (tmp_path / ".arc/bun-executed.txt").exists()
+
+
+def test_gate_declared_bun_zero_tests_is_not_pass(tmp_path: Path) -> None:
+    assert shutil.which("bun"), "actual Bun is required for this regression"
+    prepare_bun_gate(tmp_path, with_tests=False)
+    result = run_cmd(tmp_path, "bash", str(GATE_SH), "check", "--task", "bun")
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "tests(js): NOT_RUN" in result.stdout
+    assert "tests(js): PASS" not in result.stdout
+
+
+def test_gate_declared_bun_assertion_failure_stays_fail(tmp_path: Path) -> None:
+    assert shutil.which("bun"), "actual Bun is required for this regression"
+    prepare_bun_gate(tmp_path)
+    (tmp_path / "value.mjs").write_text("export const value = 3;\n")
+    result = run_cmd(tmp_path, "bash", str(GATE_SH), "check", "--task", "bun")
+    assert result.returncode == 1
+    assert "tests(js): FAIL" in result.stdout
+    assert not (tmp_path / ".arc/bun-executed.txt").exists()

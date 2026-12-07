@@ -99,7 +99,7 @@ func recordedFilesCurrent(root string) error {
 	if err != nil {
 		return err
 	}
-	defer db.Close()
+	defer func() { _ = closeArcDB(db) }()
 	rows, err := db.Query(
 		"SELECT DISTINCT e.aggregate_id FROM arc_outbox o JOIN arc_events e ON e.id=o.event_id WHERE o.status='pending' AND e.aggregate='file'")
 	if err != nil {
@@ -187,7 +187,7 @@ func markIndexBatch(root string, batch outboxBatch, indexed bool, reason string)
 		if err != nil {
 			return err
 		}
-		defer db.Close()
+		defer func() { _ = closeArcDB(db) }()
 		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 		defer cancel()
 		return dbTransaction(ctx, db, func(tx *sql.Tx) error {
@@ -247,7 +247,7 @@ func flushIndexOutboxWith(root string, build func(context.Context, string) error
 		if err != nil {
 			return err
 		}
-		defer db.Close()
+		defer func() { _ = closeArcDB(db) }()
 		batch, err = pendingIndexBatch(db)
 		if err != nil {
 			return err
@@ -329,7 +329,7 @@ func flushIndexOutboxWith(root string, build func(context.Context, string) error
 		if err != nil {
 			return err
 		}
-		defer db.Close()
+		defer func() { _ = closeArcDB(db) }()
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		return dbTransaction(ctx, db, func(tx *sql.Tx) error {

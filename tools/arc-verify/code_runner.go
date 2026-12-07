@@ -245,6 +245,9 @@ func executeCodeTechnique(
 		"ARC_CODE_TECHNIQUE="+tech.TechniqueID,
 		"ARC_CODE_ARTIFACT_DIR="+artDir,
 	)
+	if testEnvVars := loadRuntimeTestEnvVars(repoRoot); len(testEnvVars) > 0 {
+		cmd.Env = append(cmd.Env, testEnvVars...)
+	}
 	t0 := time.Now()
 	outBytes, runErr := cmd.CombinedOutput()
 	rec.DurationMS = time.Since(t0).Milliseconds()

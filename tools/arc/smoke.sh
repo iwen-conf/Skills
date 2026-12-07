@@ -46,7 +46,21 @@ python3 -c 'import json; a=json.load(open(".arc/events.json")); assert a["count"
 "$bin_dir/arc" db status > .arc/status.json
 python3 -c 'import json; a=json.load(open(".arc/status.json")); assert a["active"] and a["pending_events"]==0'
 
-# Independent verification: a separate repository holding a legacy graph.
+# Unified TursoDB testenv + persistent test account/password + seed entity + arc-wave handoff smoke.
+"$bin_dir/arc" testenv init --repo . --env default --kind isolated --url http://127.0.0.1:18080 \
+  --db-engine turso --db-path .arc/verify/baseline.turso.db \
+  --seed-cmd 'python3 -c "import os, sqlite3; c=sqlite3.connect(os.environ[\"ARC_TEST_DB_PATH\"]); c.execute(\"CREATE TABLE IF NOT EXISTS accounts (id TEXT PRIMARY KEY, email TEXT)\"); c.execute(\"INSERT OR REPLACE INTO accounts VALUES (\\\"U1\\\", \\\"buyer@example.com\\\")\"); c.commit(); c.close()"' \
+  --require-table accounts > .arc/testenv-init.json
+python3 -c 'import json; t=json.load(open(".arc/testenv-init.json")); assert t["db_engine"]=="turso" and t["db_health"]["integrity_ok"] and t["db_health"]["table_rows"]["accounts"]==1'
+"$bin_dir/arc" testenv actor set --repo . --id buyer_a --role buyer --account buyer@example.com --password SmokePass_2026! > .arc/testenv-actor.json
+python3 -c 'import json; raw=open(".arc/testenv-actor.json").read(); assert "SmokePass_2026!" not in raw; d=json.loads(raw); assert d["credential_ready"] is True'
+"$bin_dir/arc" testenv seed set --repo . --key order_01 --kind order --entity-id ORD-SMOKE-1 --owner buyer_a > .arc/testenv-seed.json
+"$bin_dir/arc" testenv status --repo . --verify-db > .arc/testenv-status.json
+python3 -c 'import json; s=json.load(open(".arc/testenv-status.json")); assert len(s["envs"])==1 and len(s["actors"])==1 and len(s["seeds"])==1 and s["envs"][0]["db_health"]["integrity_ok"]'
+python3 "$skills_root/scripts/arc-wave.py" status --repo . --json > .arc/wave-status.json
+python3 -c 'import json; w=json.load(open(".arc/wave-status.json")); te=w["arc_db"]["test_env"]; assert len(te["actors"])==1 and te["actors"][0]["credential_ready"] and len(te["seeds"])==1'
+
+# Independent verification: a separate repository holding a legacy story.db graph.
 cd "$work_root/old"
 git init -q
 git config user.name "Arc CI"
@@ -54,11 +68,11 @@ git config user.email "arc@example.invalid"
 echo "baseline" > README.txt
 git add README.txt
 git -c commit.gpgsign=false commit -qm baseline
-"$bin_dir/arc" verify init >/dev/null
-"$bin_dir/arc" verify import --file "$skills_root/tools/arc-verify/examples/ecommerce-cancel.story.yaml" >/dev/null
+"$bin_dir/arc" verify init --db .arc/verify/story.db >/dev/null
+"$bin_dir/arc" verify import --db .arc/verify/story.db --file "$skills_root/tools/arc-verify/examples/ecommerce-cancel.story.yaml" >/dev/null
 "$bin_dir/arc" verify lint-story "$skills_root/tools/arc-verify/examples/ecommerce-cancel.story.yaml" >/dev/null
-"$bin_dir/arc" verify play "$skills_root/tools/arc-verify/examples/ecommerce-cancel.story.yaml" --parallel --blind >/dev/null
-"$bin_dir/arc" verify completion "$skills_root/tools/arc-verify/examples/ecommerce-cancel.story.yaml" > .arc/completion.json
+"$bin_dir/arc" verify play --db .arc/verify/story.db "$skills_root/tools/arc-verify/examples/ecommerce-cancel.story.yaml" --parallel --blind >/dev/null
+"$bin_dir/arc" verify completion --db .arc/verify/story.db "$skills_root/tools/arc-verify/examples/ecommerce-cancel.story.yaml" > .arc/completion.json
 python3 -c 'import json; c=json.load(open(".arc/completion.json")); assert c["verdict"]=="PASS" and c["ending_unlock_pct"]==100'
 "$bin_dir/arc" db migrate --confirm-offline > .arc/migrated.json
 python3 -c 'import json; x=json.load(open(".arc/migrated.json")); assert x["active"] and x["migrated_graphs"]==1'

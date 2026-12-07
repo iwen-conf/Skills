@@ -4,14 +4,17 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
+import os
 import re
+import sqlite3
 import subprocess
 import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TypedDict
+from typing import Any, TypedDict
 
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
 VISUAL_SURFACES = {"web", "desktop", "mobile"}
@@ -19,6 +22,11 @@ ALLOWED_SURFACES = {"web", "desktop", "mobile", "api", "cli"}
 ALLOWED_REPAIR_MODES = {"readonly", "authorized"}
 ALLOWED_VERDICTS = {"PASS", "FAIL", "BLOCKED"}
 ALLOWED_CLEANUP = {"CLEAN", "ATTACHED_EXISTING"}
+ALLOWED_TEST_REUSE = {
+    "REUSED_REGISTERED",
+    "ISOLATED_CLONE_FROM_BASELINE",
+    "N_A_NONE_REGISTERED",
+}
 
 EVIDENCE_PATH_RE = re.compile(r"(?:screenshots|recordings|logs)/[A-Za-z0-9_.\-/]+")
 PLACEHOLDER_RE = re.compile(
@@ -35,6 +43,10 @@ class SessionMeta(TypedDict):
     started_at: str
     started_epoch: float
     git_head: str
+    has_registered_test_context: bool
+    registered_envs: list[dict[str, Any]]
+    registered_actors: list[dict[str, Any]]
+    registered_seeds: list[dict[str, Any]]
 
 
 class CheckedFile(TypedDict):
@@ -75,6 +87,76 @@ def git_head(root: Path) -> str:
     if proc.returncode == 0 and proc.stdout.strip():
         return proc.stdout.strip()
     return "unknown"
+
+
+def read_registered_test_context(root: Path) -> dict[str, Any]:
+    ctx: dict[str, Any] = {
+        "has_registered_test_context": False,
+        "registered_envs": [],
+        "registered_actors": [],
+        "registered_seeds": [],
+    }
+    db_path = root / ".arc" / "arc.db"
+    if not db_path.is_file():
+        return ctx
+    cred_keys: set[str] = set()
+    cred_file = root / ".arc" / "test-credentials.local.json"
+    if cred_file.is_file():
+        try:
+            raw_creds = json.loads(cred_file.read_text(encoding="utf-8"))
+            if isinstance(raw_creds, dict):
+                cred_keys = {
+                    str(k) for k, v in raw_creds.items() if isinstance(v, str) and v
+                }
+        except (OSError, ValueError):
+            cred_keys = set()
+    try:
+        uri = f"{db_path.resolve().as_uri()}?mode=ro"
+        with contextlib.closing(sqlite3.connect(uri, uri=True, timeout=2.0)) as conn:
+            conn.row_factory = sqlite3.Row
+            tables = {
+                r[0]
+                for r in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                )
+            }
+            if "arc_test_envs" in tables:
+                rows = conn.execute(
+                    "SELECT env_id, kind, base_url, db_engine, db_path, is_default FROM arc_test_envs ORDER BY is_default DESC, env_id ASC"
+                ).fetchall()
+                ctx["registered_envs"] = [
+                    {**dict(r), "is_default": bool(r["is_default"])} for r in rows
+                ]
+            if "arc_test_actors" in tables:
+                rows = conn.execute(
+                    "SELECT actor_id, env_id, role, account, credential_key, login_url FROM arc_test_actors ORDER BY actor_id ASC"
+                ).fetchall()
+                ctx["registered_actors"] = [
+                    {
+                        "actor_id": r["actor_id"],
+                        "env_id": r["env_id"],
+                        "role": r["role"],
+                        "account": r["account"],
+                        "credential_key": r["credential_key"],
+                        "credential_ready": (
+                            r["credential_key"] in cred_keys
+                            or bool(os.environ.get(r["credential_key"]))
+                        ),
+                        "login_url": r["login_url"],
+                    }
+                    for r in rows
+                ]
+            if "arc_seed_entities" in tables:
+                rows = conn.execute(
+                    "SELECT entity_key, env_id, entity_kind, entity_id, owner_actor FROM arc_seed_entities ORDER BY entity_key ASC"
+                ).fetchall()
+                ctx["registered_seeds"] = [dict(r) for r in rows]
+    except sqlite3.Error:
+        return ctx
+    ctx["has_registered_test_context"] = bool(
+        ctx["registered_actors"] or ctx["registered_seeds"]
+    )
+    return ctx
 
 
 def default_matrix_rows(surface: str) -> list[tuple[str, str]]:
@@ -141,6 +223,9 @@ def default_matrix_rows(surface: str) -> list[tuple[str, str]]:
 
 def render_report_template(meta: SessionMeta) -> str:
     rows = default_matrix_rows(meta["surface"])
+    reuse_default = (
+        "PENDING" if meta.get("has_registered_test_context") else "N_A_NONE_REGISTERED"
+    )
     lines = [
         f"# Live Acceptance Report — {meta['title']}",
         "",
@@ -150,14 +235,42 @@ def render_report_template(meta: SessionMeta) -> str:
         f"- Git HEAD: `{meta['git_head']}`",
         f"- Started At: `{meta['started_at']}`",
         f"- Repair Mode: `{meta['repair_mode']}`",
+        f"- Test Account & Seed Reuse: `{reuse_default}`",
         "- OVERALL_VERDICT: `PENDING`",
         "- Process Cleanup: `PENDING`",
         "",
-        "## Acceptance Matrix",
-        "",
-        "| 业务场景 / 验收项 | 结果 (PASS/FAIL/BLOCKED/NOT_RUN) | 实际观测结果 | 截图/日志证据路径 |",
-        "| --- | --- | --- | --- |",
     ]
+    if (
+        meta.get("registered_envs")
+        or meta.get("registered_actors")
+        or meta.get("registered_seeds")
+    ):
+        lines.extend(["## Registered Test Environment, Accounts & Seed Data", ""])
+        for env in meta.get("registered_envs", []):
+            lines.append(
+                f"- Env `{env.get('env_id', 'default')}` ({env.get('kind', 'isolated')}): "
+                f"url=`{env.get('base_url') or 'local'}`, engine=`{env.get('db_engine', 'turso')}`, "
+                f"db=`{env.get('db_path') or 'none'}`"
+            )
+        for actor in meta.get("registered_actors", []):
+            lines.append(
+                f"- Actor `{actor.get('actor_id')}` (role=`{actor.get('role')}`): "
+                f"account=`{actor.get('account')}`, credential_ready=`{actor.get('credential_ready')}`"
+            )
+        for seed in meta.get("registered_seeds", []):
+            lines.append(
+                f"- Seed `{seed.get('entity_key')}` ({seed.get('entity_kind')}): "
+                f"id=`{seed.get('entity_id')}`, owner=`{seed.get('owner_actor') or 'shared'}`"
+            )
+        lines.append("")
+    lines.extend(
+        [
+            "## Acceptance Matrix",
+            "",
+            "| 业务场景 / 验收项 | 结果 (PASS/FAIL/BLOCKED/NOT_RUN) | 实际观测结果 | 截图/日志证据路径 |",
+            "| --- | --- | --- | --- |",
+        ]
+    )
     for label, sample_path in rows:
         lines.append(f"| {label} | NOT_RUN | <observation> | `{sample_path}` |")
 
@@ -237,15 +350,23 @@ def cmd_init(args: argparse.Namespace) -> int:
     for sub in ("screenshots", "recordings", "logs"):
         (bundle_dir / sub).mkdir(parents=True, exist_ok=True)
 
+    test_ctx = read_registered_test_context(root)
+    default_url = args.url or ""
+    if not default_url and test_ctx["registered_envs"]:
+        default_url = str(test_ctx["registered_envs"][0].get("base_url") or "")
     meta: SessionMeta = {
         "task_slug": args.task_slug,
         "title": args.title or args.task_slug,
         "surface": args.surface,
-        "target_url": args.url or "",
+        "target_url": default_url,
         "repair_mode": args.repair_mode,
         "started_at": utc_now(),
         "started_epoch": time.time(),
         "git_head": git_head(root),
+        "has_registered_test_context": bool(test_ctx["has_registered_test_context"]),
+        "registered_envs": test_ctx["registered_envs"],
+        "registered_actors": test_ctx["registered_actors"],
+        "registered_seeds": test_ctx["registered_seeds"],
     }
     meta_path = bundle_dir / "session-meta.json"
     meta_path.write_text(
@@ -282,6 +403,7 @@ def evaluate_bundle(root: Path, task_slug: str, allow_non_pass: bool) -> CheckSu
     surface = "web"
     repair_mode = "readonly"
     started_epoch = 0.0
+    has_registered_test_ctx = False
     if not meta_path.is_file():
         violations.append(f"missing session metadata: {meta_path}")
     else:
@@ -291,8 +413,14 @@ def evaluate_bundle(root: Path, task_slug: str, allow_non_pass: bool) -> CheckSu
                 surface = str(raw_meta.get("surface", "web")).lower()
                 repair_mode = str(raw_meta.get("repair_mode", "readonly")).lower()
                 started_epoch = float(raw_meta.get("started_epoch", 0.0))
+                has_registered_test_ctx = bool(
+                    raw_meta.get("has_registered_test_context", False)
+                )
         except (OSError, ValueError, TypeError) as exc:
             violations.append(f"invalid session-meta.json: {exc}")
+    if not has_registered_test_ctx:
+        live_ctx = read_registered_test_context(root)
+        has_registered_test_ctx = bool(live_ctx["has_registered_test_context"])
 
     if not report_path.is_file():
         violations.append(f"missing acceptance report: {report_path}")
@@ -329,6 +457,14 @@ def evaluate_bundle(root: Path, task_slug: str, allow_non_pass: bool) -> CheckSu
         violations.append(
             f"Process Cleanup must be CLEAN|ATTACHED_EXISTING (got {process_cleanup or 'missing'})"
         )
+
+    test_reuse = extract_field(report_text, "Test Account & Seed Reuse").upper()
+    if overall_verdict == "PASS" and has_registered_test_ctx:
+        if test_reuse not in {"REUSED_REGISTERED", "ISOLATED_CLONE_FROM_BASELINE"}:
+            violations.append(
+                "registered test accounts/seeds exist in .arc/arc.db: "
+                f"Test Account & Seed Reuse must be REUSED_REGISTERED or ISOLATED_CLONE_FROM_BASELINE (got {test_reuse or 'missing'})"
+            )
 
     if PLACEHOLDER_RE.search(report_text):
         violations.append(

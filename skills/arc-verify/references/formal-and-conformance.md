@@ -46,7 +46,27 @@ Dual-kernel formal assurance playbook for `arc-plan` + `arc-verify`: combine **Q
    ```
    Emit `{id, client_id, op, key, target_key, amount, idem_key, ok, balance_after, invoke_ns, return_ns}` from barrier-synchronized concurrent tests to detect double-spend, lost updates, stale reads, and mutual-exclusion breaches.
 
-## 3. Anti-Fake-Green Discipline (`arc verify audit-tests` / `#34 test_quality_gate`)
+## 3. Implicit-Invariant Mining, Formal Proof & Counterexample Playbook (`find all implicit invariants, formally prove them or find counterexamples`)
+
+Systematically extract undocumented assumptions hidden inside existing production code and settle every one with either a bounded/model proof or a reproducible counterexample:
+
+1. **Mine Unwritten Assumptions Across 5 Code Surfaces (`arc idx` First)**:
+   Query `arc idx skeleton`, `arc idx impact --prod-only`, `arc idx ast`, and `arc idx search --prod-only` to inventory implicit invariants (`INV-01 ... INV-N`, citing exact `file:line`):
+   - **State & Lifecycle Guards**: Enum/`status` transitions, `WHERE status = ?` CAS guards, unreachable `default`/`match` branches, terminal finality, and paired lock/quota `acquires`/`releases` (`R16`).
+   - **Conservation & Numeric Bounds**: Wallet/ledger/inventory/quota conservation (`available + frozen == total`, `balance >= 0`), minor-unit overflow/rounding bounds, and uniqueness/cardinality rules.
+   - **Cross-Store & Derived-State Parity**: Denormalized counters/summaries vs source rows, soft-delete (`deleted_at IS NULL`) parity across queries/indexes, and DB commit vs outbox/cache/search consistency (`R21` mid-cascade crash).
+   - **Temporal, Ordering & Concurrency**: Duplicate/out-of-order RPC/MQ/webhook arrival (`R17`/`R20`), retry idempotency, lease/TTL expiry vs in-flight writes, and linearizability under concurrent actors.
+   - **Boundary & Security Preconditions**: Sorted/non-empty slice assumptions, index bounds, and tenant/ownership predicates silently assumed enforced by upstream callers (`~/.agents/skills/arc-audit/references/appsec-and-review.md` §2 Disproof Gate).
+2. **Select the Exact Prover / Refuter Kernel**:
+   - *Multi-step state, async, crash, or concurrency invariants* -> encode in `<domain>.closure.yaml` (`check_closure.py gate` with `interleave_internal: true`, `simulate_crash_mid_cascade: true`), Quint (`.qnt` -> `quint verify --out-itf=counterexample.itf.json`), Native TLA+ (`.tla` -> `tlc` / `apalache-mc`), and `arc verify formal linearizability`.
+   - *Function, arithmetic, memory, or algebraic invariants* -> encode as bounded SMT/model proofs (`cargo kani`, `cbmc`, Python `crosshair check`) paired with high-iteration stateful/property falsification (`proptest`, `rapid`, `hypothesis`, `fast-check`).
+3. **Strict 3-Verdict Closure Ledger (Zero Prose "Looks Safe")**:
+   Every mined invariant must close with an auditable verdict:
+   - **`PROVED` (bounded/model)**: Record the exact prover tool, state/unwind bounds, explicit environmental assumptions, and immutable `.arc/arc.db` `formal_verify_runs` receipt.
+   - **`REFUTED` (counterexample)**: Emit the minimal executable trace (ITF JSON, TLC state trace, Z3 witness, concurrent history, or shrunk property seed) mapped to exact `file:line`, and split into **`FAIL` (real code bug: promote trace into a deterministic test via `arc verify formal derive` or pinned property seed and hand a repair packet to `arc-code`)** vs **`SPECIFICATION_GAP` (unmodeled precondition: confirm domain rule or tighten boundary validation)**.
+   - **`BLOCKED` (missing prover)**: When external provers (`quint`, `tlc`, `apalache-mc`, `kani`, `cbmc`, `crosshair`) are absent — or on macOS where Rust/`cargo kani` compilation must run only on the authorized remote SSH host `192.168.0.60` — run built-in `check_closure.py`, `linearizability`, and property falsification locally, and report unexecuted formal proof obligations as `BLOCKED` with exact install/host instructions (never claim `"formally proved"` from code reading or random tests alone).
+
+## 4. Anti-Fake-Green Discipline (`arc verify audit-tests` / `#34 test_quality_gate`)
 
 Always executed at `TierP0` (`always_baseline`) across all detected languages (`Go`, `Rust`, `TypeScript`, `Python`, `Kotlin`, `Swift`, `ArkTS`):
 - Fails immediately on **zero-assertion test functions**, **tautological assertions** (`assert True`, `expect(true).toBe(true)`, `assert!(true)`), **`.only()` focus leaks**, and **unconditional first-line `t.Skip()`**.

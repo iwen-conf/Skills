@@ -19,6 +19,7 @@ import (
 // probesTotal 路由探针总数
 // logBuf 路由聚合日志缓冲器
 // traces 步骤轨迹收集切片指针
+// rtCtx 运行时测试环境与角色凭据上下文指针
 // 响应体
 // haltedOutcome 提前终止时的路由执行结果
 // probesPassed 累计通过的探针数量
@@ -33,8 +34,13 @@ func executeDeclaredSteps(
 	probesTotal int,
 	logBuf *strings.Builder,
 	traces *[]StepTraceRecord,
+	rtCtx *runtimeTestContext,
 ) (haltedOutcome routeExecutionOutcome, probesPassed int, softlock bool, halted bool) {
-	// 1. 按步骤序号依次执行 precheck_cmd、cmd 与 probe_cmd
+	// 1. 按步骤序号依次执行 precheck_cmd、cmd 与 probe_cmd，并对输出日志脱敏
+	var secrets []string
+	if rtCtx != nil {
+		secrets = rtCtx.SecretValues
+	}
 	for idx, st := range r.Sequence {
 		stepNum := st.Step
 		if stepNum == 0 {
@@ -42,6 +48,9 @@ func executeDeclaredSteps(
 		}
 		reloadVarsFromFile(varsFile, routeVars)
 		stepEnv := buildStepEnv(baseEnv, st, stepNum, routeVars)
+		if actorVars := actorEnvForStep(rtCtx, st.Actor); len(actorVars) > 0 {
+			stepEnv = append(stepEnv, actorVars...)
+		}
 		var stepOut strings.Builder
 		var cmdsRun []string
 		t0 := time.Now()
@@ -50,14 +59,15 @@ func executeDeclaredSteps(
 		if strings.TrimSpace(st.PrecheckCmd) != "" {
 			cmdsRun = append(cmdsRun, "precheck: "+st.PrecheckCmd)
 			out, pErr := runCommandCapture(repoRoot, st.PrecheckCmd, stepEnv)
-			fmt.Fprintf(logBuf, "[precheck %d:%s] %s\n%s\n", stepNum, st.Choice, st.PrecheckCmd, out)
-			stepOut.WriteString(out + "\n")
+			safeOut := redactSecrets(out, secrets)
+			fmt.Fprintf(logBuf, "[precheck %d:%s] %s\n%s\n", stepNum, st.Choice, st.PrecheckCmd, safeOut)
+			stepOut.WriteString(safeOut + "\n")
 			if pErr != nil {
 				dur := time.Since(t0).Milliseconds()
 				reason := fmt.Sprintf("precheck_cmd failed: %v", pErr)
 				*traces = append(*traces, finalizeStepTrace(s, r, st, runID, strings.Join(cmdsRun, " && "), dur, nil, string(VerdictBlocked), reason, strings.TrimSpace(stepOut.String())))
 				return routeExecutionOutcome{
-					route:  finalizeRouteRecord(s, r, runID, string(VerdictBlocked), false, probesTotal, probesPassed, "", logBuf.String()),
+					route:  finalizeRouteRecord(s, r, runID, string(VerdictBlocked), false, probesTotal, probesPassed, "", redactSecrets(logBuf.String(), secrets)),
 					traces: *traces,
 				}, probesPassed, false, true
 			}
@@ -67,17 +77,18 @@ func executeDeclaredSteps(
 		if strings.TrimSpace(st.Cmd) != "" {
 			cmdsRun = append(cmdsRun, st.Cmd)
 			out, runErr := runCommandCapture(repoRoot, st.Cmd, stepEnv)
-			fmt.Fprintf(logBuf, "[step %d:%s] %s\n%s\n", stepNum, st.Choice, st.Cmd, out)
-			stepOut.WriteString(out + "\n")
+			safeOut := redactSecrets(out, secrets)
+			fmt.Fprintf(logBuf, "[step %d:%s] %s\n%s\n", stepNum, st.Choice, st.Cmd, safeOut)
+			stepOut.WriteString(safeOut + "\n")
 			if runErr != nil {
 				dur := time.Since(t0).Milliseconds()
 				ev := mergeAllStepEvidence(parseStepEvidence(stepOut.String()))
-				if hasSoftlockSignal(out, true, ev) {
+				if hasSoftlockSignal(safeOut, true, ev) {
 					softlock = true
 				}
 				*traces = append(*traces, finalizeStepTrace(s, r, st, runID, strings.Join(cmdsRun, " && "), dur, ev, string(VerdictFail), fmt.Sprintf("step command exited non-zero: %v", runErr), strings.TrimSpace(stepOut.String())))
 				return routeExecutionOutcome{
-					route:  finalizeRouteRecord(s, r, runID, string(VerdictFail), softlock, probesTotal, probesPassed, "", logBuf.String()),
+					route:  finalizeRouteRecord(s, r, runID, string(VerdictFail), softlock, probesTotal, probesPassed, "", redactSecrets(logBuf.String(), secrets)),
 					traces: *traces,
 				}, probesPassed, softlock, true
 			}
@@ -88,18 +99,22 @@ func executeDeclaredSteps(
 			cmdsRun = append(cmdsRun, "probe: "+st.ProbeCmd)
 			reloadVarsFromFile(varsFile, routeVars)
 			stepEnv = buildStepEnv(baseEnv, st, stepNum, routeVars)
+			if actorVars := actorEnvForStep(rtCtx, st.Actor); len(actorVars) > 0 {
+				stepEnv = append(stepEnv, actorVars...)
+			}
 			out, pErr := runCommandCapture(repoRoot, st.ProbeCmd, stepEnv)
-			fmt.Fprintf(logBuf, "[probe %d] %s\n%s\n", stepNum, st.ProbeCmd, out)
-			stepOut.WriteString(out + "\n")
+			safeOut := redactSecrets(out, secrets)
+			fmt.Fprintf(logBuf, "[probe %d] %s\n%s\n", stepNum, st.ProbeCmd, safeOut)
+			stepOut.WriteString(safeOut + "\n")
 			if pErr != nil {
 				dur := time.Since(t0).Milliseconds()
 				ev := mergeAllStepEvidence(parseStepEvidence(stepOut.String()))
-				if hasSoftlockSignal(out, true, ev) {
+				if hasSoftlockSignal(safeOut, true, ev) {
 					softlock = true
 				}
 				*traces = append(*traces, finalizeStepTrace(s, r, st, runID, strings.Join(cmdsRun, " && "), dur, ev, string(VerdictFail), fmt.Sprintf("probe_cmd exited non-zero: %v", pErr), strings.TrimSpace(stepOut.String())))
 				return routeExecutionOutcome{
-					route:  finalizeRouteRecord(s, r, runID, string(VerdictFail), softlock, probesTotal, probesPassed, "", logBuf.String()),
+					route:  finalizeRouteRecord(s, r, runID, string(VerdictFail), softlock, probesTotal, probesPassed, "", redactSecrets(logBuf.String(), secrets)),
 					traces: *traces,
 				}, probesPassed, softlock, true
 			}
@@ -111,12 +126,12 @@ func executeDeclaredSteps(
 			reason := "step has no executable command"
 			*traces = append(*traces, finalizeStepTrace(s, r, st, runID, "", dur, nil, string(VerdictBlocked), reason, ""))
 			return routeExecutionOutcome{
-				route:  finalizeRouteRecord(s, r, runID, string(VerdictBlocked), softlock, probesTotal, probesPassed, "", logBuf.String()),
+				route:  finalizeRouteRecord(s, r, runID, string(VerdictBlocked), softlock, probesTotal, probesPassed, "", redactSecrets(logBuf.String(), secrets)),
 				traces: *traces,
 			}, probesPassed, softlock, true
 		}
 		dur := time.Since(t0).Milliseconds()
-		rawStepOut := strings.TrimSpace(stepOut.String())
+		rawStepOut := redactSecrets(strings.TrimSpace(stepOut.String()), secrets)
 		mergedEv := mergeAllStepEvidence(parseStepEvidence(rawStepOut))
 		if hasSoftlockSignal(rawStepOut, false, mergedEv) {
 			softlock = true
@@ -135,7 +150,7 @@ func executeDeclaredSteps(
 		*traces = append(*traces, finalizeStepTrace(s, r, st, runID, strings.Join(cmdsRun, " && "), dur, mergedEv, stepVerdict, diffReason, rawStepOut))
 		if Verdict(stepVerdict) != VerdictPass {
 			return routeExecutionOutcome{
-				route:  finalizeRouteRecord(s, r, runID, stepVerdict, softlock, probesTotal, probesPassed, "", logBuf.String()),
+				route:  finalizeRouteRecord(s, r, runID, stepVerdict, softlock, probesTotal, probesPassed, "", redactSecrets(logBuf.String(), secrets)),
 				traces: *traces,
 			}, probesPassed, softlock, true
 		}
@@ -161,6 +176,7 @@ func executeDeclaredSteps(
 // softlock 累计软锁状态
 // logBuf 路由聚合日志缓冲器
 // traces 步骤轨迹收集切片指针
+// secrets 需脱敏的敏感密钥切片
 // 响应体
 // haltedOutcome 失败或阻断时的路由执行结果
 // nextProbesPassed 更新后的通过探针数
@@ -177,6 +193,7 @@ func executeRouteVerifyCommand(
 	softlock bool,
 	logBuf *strings.Builder,
 	traces *[]StepTraceRecord,
+	secrets []string,
 ) (haltedOutcome routeExecutionOutcome, nextProbesPassed int, nextSoftlock bool, halted bool) {
 	// 1. 加载最新跨步骤变量并执行路由级 verify_cmd
 	reloadVarsFromFile(varsFile, routeVars)
@@ -184,6 +201,7 @@ func executeRouteVerifyCommand(
 	vEnv := append(append([]string{}, baseEnv...), "ARC_VARS_JSON="+string(varsJSON))
 	t0 := time.Now()
 	out, runErr := runCommandCapture(repoRoot, r.VerifyCmd, vEnv)
+	out = redactSecrets(out, secrets)
 	dur := time.Since(t0).Milliseconds()
 	logBuf.WriteString("[verify_cmd] " + r.VerifyCmd + "\n" + out + "\n")
 

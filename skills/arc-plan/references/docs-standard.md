@@ -29,7 +29,7 @@ Standard directory architecture, single-source-of-truth (SSOT) boundaries, and r
    - **Architecture / Dependency Vet / Closure State Machine** -> `docs/01-系统设计/` (never spawn separate `01-requirements.md` / `02-business-design.md` / `05-loophole-register.md` / `changelog.md` wrapper files around `<domain>.closure.yaml`!)
    - **Wire Schema** -> `openapi.yaml` / `*.proto` / SQL migrations + `docs/02-API记录/` (BE & FE task slices link here; never copy-paste DTO tables)
    - **Cross-Session Plan & BE/FE Slices** -> `docs/03-执行任务/NN-<任务名>.md` (links `00`/`01`/`02` via relative links)
-   - **Live Execution CAS State** -> `.arc/arc.db` (`arc task` + `arc-wave`)
+   - **Live Execution CAS State & Test Baseline** -> Unified TursoDB `.arc/arc.db` (`arc task`, `arc-wave`, `arc testenv init|actor|seed`; `0600` credentials in `.arc/test-credentials.local.json`, never inside `docs/`)
    - **Raw Gate / Audit / Test Logs** -> `.arc/artifacts/` (never pollute `docs/` with raw logs)
 2. **Minimalist Indexes**: Only non-empty category folders carry a `README.md` (`# <分类名>` + one `- [NN 标题](NN-标题.md)：一句话定位` line per entry in `NN` order). Update both the category `README.md` and `docs/README.md` in the same pass.
 3. **Sub-Card Escalation Threshold**: Keep `docs/03-执行任务/NN-<任务名>.md` as **one cohesive file** by default. Only split into `docs/03-执行任务/NN-<任务名>/` leaf cards when a campaign exceeds `10` leaves or `~300` lines — and still forbid `00-任务索引/` and intermediate `tasks/T01/backend/README.md` wrapper files.
@@ -106,6 +106,8 @@ Replaces 5 nested directories while preserving **100% of execution rigor** (pre-
 ## 5. R1–R22 Formal Business Closure & TLA+/Quint Models (`docs/01-系统设计/`)
 
 Validate directly via `python3 ~/.agents/skills/arc-plan/scripts/check_closure.py check <spec>`, `gate <spec>`, and `arc verify formal check --repo .`. Export directly via `check_closure.py export-tla|export-quint|export-story <spec> --out <file>`. Optional formal fields: `variables` (bounded ints/bools), transition `effects`, evaluable AST `guard` predicates, arithmetic `invariants[].expr`, `liveness` (`when -> leads_to`, R22 SCC livelock check), and `model_options: { interleave_internal: true, simulate_crash_mid_cascade: true }` (R21). Do **not** copy Python checker scripts into `docs/`.
+
+- **Brownfield Implicit-Invariant Mining (`隐式不变量挖掘建模`)**: When modeling an existing codebase (`find all implicit invariants`), query `arc idx skeleton`, `arc idx impact --prod-only`, `arc idx ast`, and `arc idx search --prod-only` across 5 unwritten assumption surfaces — (1) state & CAS guards (`WHERE status = ?`, terminal finality, paired resource `acquires`/`releases`), (2) conservation & non-negativity (`available + frozen == total`, `balance >= 0`), (3) cross-store / soft-delete / outbox parity, (4) duplicate/out-of-order events & crash mid-cascade, and (5) boundary & tenant-isolation preconditions — and encode every mined assumption into `invariants:` / `.qnt` / `.tla` so `arc-verify` (`~/.agents/skills/arc-verify/references/formal-and-conformance.md` §3) closes it as `PROVED`, `REFUTED` (counterexample), or `BLOCKED`.
 
 ```yaml
 meta:

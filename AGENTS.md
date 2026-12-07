@@ -1,30 +1,24 @@
 # Cross-Agent Collaboration Protocol
 
-Applies identically to **Claude Code**, **Codex**, **Grok Build**, and **Gemini CLI**. Switching agents mid-feature must require zero chat copy-paste.
+Applies to **Claude Code**, **Codex**, **Grok Build**, **Gemini CLI / Antigravity**, and **Cursor** for zero-copy handoff.
 
 ## 1. Single Source of Truth
+- **Git Worktree**: Authoritative for source, branches, and diffs.
+- **TursoDB Ledger (`.arc/arc.db` + `.arc/handoff/`)**: Task CAS state (`draft -> ready -> running -> verifying -> done`, `--expected-version`), frozen contracts, verify/formal/storyline receipts (ban legacy `story.db` & 0-byte DBs), and `arc testenv` metadata. Plaintext passwords/tokens live strictly in git-excluded `0600` `.arc/test-credentials.local.json` and `.arc/sessions.local.json`. Chat memory never overrides `.arc/arc.db` or `git status`.
 
-1. **Git Worktree**: Authoritative for source bytes, branches, and diffs.
-2. **Project Ledger (`.arc/arc.db` via `arc` + `.arc/handoff/`)**: Authoritative for task state (`draft -> ready -> running -> verifying -> done`), optimistic CAS versions (`--expected-version`), frozen contracts, and verification receipts.
-3. **Zero Memory Drift**: Private chat history or `.magi/sessions` never overrides `.arc/arc.db` or `git status`.
+## 2. Entry & Complexity Routing
+- **Entry**: Run `arc-wave status` (+ `arc db status` & `arc testenv status` if `.arc/arc.db` exists) and `arc idx doctor --format json`; resume from recorded `write_scope`, CAS version, and registered `arc testenv` baselines.
+- **L0 (`<= 3` files, no API/SQL/auth/money/cost)**: `arc-code` -> `gate.sh check` (+ `--profile fast` if tests touched) -> `arc update --changed-only`.
+- **L1**: Freeze contract + `arc-audit(design)` -> `arc-code` (sync `arc testenv`) -> `arc-verify(standard)` + fresh-session `arc-audit(accept)` (reusing `arc testenv` + `acceptance_bundle.py check` + `cost-and-risk-scan.py --diff`; `sec-cost` when triggered) -> `arc task complete`.
+- **L2**: Wave 0 contract freeze + `arc testenv` + `DESIGN GO` -> `arc-wave plan` + `arc task create` (disjoint worktrees) -> `arc-verify(deep)` + fresh-session `arc-audit(accept)` + triggered `sec-cost`.
 
-## 2. Mandatory Entry Sequence
+## 3. Handoff & Completion
+- **Handoff & Peer-WIP**: Run `arc update --changed-only` and `arc-wave handoff --task <ID> --agent <name> --scope '<paths>'|@<file> --note "..."`. Omitted scope = empty; dirty files never grant write permission. Inspect `git diff` on dirty/`Peer-WIP` ingress to avoid reverting peer fixes; pause on mid-turn mutation. Prefer a different agent family for `arc-verify`/`arc-audit`.
+- **Done & Push Gate**: `gate.sh check` PASS + `arc index flush --repo .` + `arc task complete --expected-version <N>`. Before `git push`, run `check` (`push_summary.py --repo . --task <slug> --require-stage push`) and output **3 separate business-semantic Markdown tables** with exact `涉及文件`: **新增功能（Added）**, **删除与收敛（Deleted — 副作用）**, **修改调整（Modified — 原有行为 -> 现在行为）**.
 
-1. Run `arc-wave status` (or `arc capabilities --json && arc db status --repo .` when `.arc/arc.db` exists) before broad file scanning.
-2. Resume active tasks from recorded `write_scope`, CAS `version`, and the last failing gate command—never redo verified phases.
-
-## 3. Complexity Routing
-
-- **L0 Direct (`<= 3` files, no public API / SQL schema / auth / money / cost change)**: Skip pre-code design review -> `arc-code` -> `gate.sh check` (+ `arc verify code run --profile fast` when tests are touched) -> `arc update --changed-only` -> done.
-- **L1 Standard (Module feature or bugfix)**: freeze contract + `arc-audit` (`design` sub-mode, cross-model preferred) -> `arc-code` -> `arc-verify` (`--profile standard`) + `arc-audit` (`accept` clean-context live acceptance with `acceptance_bundle.py` screenshot proof + `cost-and-risk-scan.py --diff`; run only dispatched `sec-cost` sub-audits when triggered) -> `arc task complete`.
-- **L2 Multi-Agent (Cross-module, schema migration, or parallel worktrees)**:
-  1. **Wave 0**: Freeze OpenAPI / Protobuf / SQL schema contracts and pass `arc-audit` (`design` sub-mode, `DESIGN GO`) first.
-  2. **Wave Derivation**: Pass flat code anchors (`symbol` / `path`) to `arc-wave plan` + `arc task create`—never hand-write static ETA DAG YAML.
-  3. **Execution & Live Acceptance**: Disjoint `write_scope` waves run in isolated `git worktree` directories; overlapping tasks coalesce or serialize automatically. Close with `arc-verify` (`--profile deep` + formal/Storyline checks) + fresh-session `arc-audit` (`accept` verified by `acceptance_bundle.py check`, plus dispatched `sec-cost` sub-audits whenever Security/Money/Cost/DDL triggers).
-
-## 4. Handoff & Completion Invariants
-
-- **Switching Agents Mid-Task**: Run `arc update --changed-only` and `arc-wave handoff --task <ID> --agent <name> --note "..."` so the next agent inherits exact `HEAD`, `write_scope`, and gate logs.
-- **Anti-Self-Grading**: Prefer a different agent family for `arc-verify` / `arc-audit` than the `arc-code` author.
-- **Done Definition**: `gate.sh check` PASS + `arc index flush --repo .` + revision-bound `arc task complete --id <ID> --expected-version <N>`.
-- **Push Gate**: Before any `git push`, run `check` (`python3 ~/.agents/skills/check/scripts/push_summary.py --repo .`) and synthesize changes **by business capability and side effects** with exact `涉及文件` paths per row (never 1-row-per-file code dumps) into three separate Markdown tables: **新增功能（Added）**, **删除与收敛（Deleted — 重点说明业务副作用）**, and **修改调整（Modified — 原有行为 -> 现在行为）**.
+## 4. User Intent & Preservation (2026-12-06 / 12-07)
+Apply `skills/_shared/contract.md` §0 and `skills/_shared/merge-and-deploy.md`:
+- Record **目标 / 允许变化 / 必须保留 / 验收** before edits; honor latest steering (`[SUPERSEDED YYYY-MM-DD]` on overrides).
+- `write_scope` never authorizes business retirement, data/config/ledger reset, host revival, or publishing. Freeze `--scope`, `--require-check`, `--forbid-pattern`, `--delivery-ceiling` via `gate.sh start`; exact authorized deletes use `--allow-delete <path>`; `pr_open` never authorizes `pr_merge`.
+- Preserve WIP, accounts/seeds, credentials, history, and initial failures; never weaken assertions or run partial-source `rsync --delete`. Transfer prefers verified `wcp` (never alias to `scp`).
+- Resolve `<= 25`-char / deictic prompts (`旧版`/`几分钟`/`之前的颜色`) within 30s against constants, remotes/branches, and sibling ends (`小说/小店`, `V1/V2`, `坐席/用户端`). Green runs continuously; Yellow asks 1 plain-Chinese business choice (zero code symbols); Red enforces `delivery_ceiling` and checks target deploy/healthcheck/rollback scripts. Ban optimistic UI lies and raw DTO/probe copy; report unverified items honestly as `FAIL` / `BLOCKED` / `NOT_RUN`.

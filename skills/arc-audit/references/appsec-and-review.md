@@ -57,13 +57,17 @@ Check every touched surface against these high-yield defect classes:
 2. **Diff Public-Symbol & Deletion Side-Effect Review**:
    - Frame every review finding around **business impact & side effects** (`原有保障 -> 破坏/删除后产生的业务副作用`), citing exact **`涉及文件 (file:line)`** and minimal remedy — never nitpicky code-mechanics prose detached from user/data/caller impact.
    - For every modified/removed/renamed public symbol (exported func/type, route, JSON tag, DB column, config key, event), verify all 8 `arc idx` impact surfaces (`~/.agents/skills/_shared/handoff.md` §1). Any remaining caller outside the diff referencing a removed/changed symbol is a `HIGH` (`confirmed`) finding.
-3. **Over-Engineering & Code-Rot Net-Reduction Ledger (`code-rot` Family G)**:
+3. **Over-Engineering, Code-Rot & 3-Bucket Safe Diet Ledger (`code-rot` Family G / `delete half the codebase without breaking anything`)**:
+   - Classify every candidate before proposing deletion or consolidation (aligned with `~/.agents/skills/arc-code/references/refactor-and-db.md` §6 so safe diet never violates `~/.agents/skills/_shared/contract.md` §0):
+     - **`Bucket A` (Provably Unreachable Dead Code)**: Zero prod/CLI/CI/config/dynamic callers or never-shipped migrations/flags -> safe to delete inside `write_scope`.
+     - **`Bucket B` (Accidental Complexity & Wheel Reinvention)**: `yagni` 1-impl interfaces/pass-through wrappers, duplicated private helpers replaceable by `stdlib`/`native`/one shared `pkg/<topic>` primitive, or verbose boilerplate collapsible into table-driven logic -> behavior-preserving consolidation with assertions migrated to surviving entrypoints.
+     - **`Bucket C` (Suspected Legacy Business/External Surface)**: Old routes/versions, CLI flags, DB columns, webhooks, or sibling-end paths whose external callers cannot be disproved locally -> **never auto-delete**; surface in 1 plain-Chinese Yellow-zone question with concrete caller/compatibility side effects.
    - Tag avoidable complexity on one line per finding: `file:line: <tag> <what>. <minimal replacement>.` using tags:
      - `yagni` — interface with 1 implementation, factory with 1 product, or pass-through wrapper with 1 caller (unless required by an architectural boundary/test seam)
      - `stdlib` — hand-rolled helper duplicating standard library (`slices`, `maps`, `strings`, `time`, etc.)
      - `native` — third-party dependency duplicating a built-in browser/CSS/DB/SDK feature
      - `delete` / `shrink` — unread flags/options, orphaned imports/helpers, or verbose indirection replaceable with direct logic
-   - Close health/debt reviews with a concrete reduction estimate: `net: -<N> lines, -<M> deps possible` plus a coverage table listing unchecked scope (never claim "safe" — state `"no findings in checked scope"`).
+   - Close health/debt/diet reviews with a concrete reduction estimate: `net: -<N> lines, -<M> deps possible` (split by `Bucket A / Bucket B / Bucket C (needs approval)`) plus a coverage table listing unchecked scope (never claim "safe" — state `"no findings in checked scope"`).
 
 ---
 

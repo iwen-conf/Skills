@@ -119,9 +119,38 @@ def read_arc_db(root: Path, task_id: str | None = None) -> dict[str, Any]:
         "tasks": [],
         "pending_outbox": 0,
         "recent_events": [],
+        "test_env": {
+            "envs": [],
+            "actors": [],
+            "seeds": [],
+        },
     }
     if not db_path.is_file():
         return info
+    cred_keys: set[str] = set()
+    cred_file = root / ".arc" / "test-credentials.local.json"
+    if cred_file.is_file():
+        try:
+            raw_creds = json.loads(cred_file.read_text(encoding="utf-8"))
+            if isinstance(raw_creds, dict):
+                cred_keys = {
+                    str(k) for k, v in raw_creds.items() if isinstance(v, str) and v
+                }
+        except Exception:
+            cred_keys = set()
+    session_actors: set[str] = set()
+    sess_file = root / ".arc" / "sessions.local.json"
+    if sess_file.is_file():
+        try:
+            raw_sess = json.loads(sess_file.read_text(encoding="utf-8"))
+            if isinstance(raw_sess, dict):
+                session_actors = {
+                    str(k)
+                    for k, v in raw_sess.items()
+                    if isinstance(v, dict) and str(v.get("token", "")).strip()
+                }
+        except Exception:
+            session_actors = set()
     try:
         uri = f"{db_path.resolve().as_uri()}?mode=ro"
         with contextlib.closing(sqlite3.connect(uri, uri=True, timeout=2.0)) as conn:
@@ -161,6 +190,38 @@ def read_arc_db(root: Path, task_id: str | None = None) -> dict[str, Any]:
                     "SELECT id, aggregate, aggregate_id, kind, created FROM arc_events ORDER BY rowid DESC LIMIT 8"
                 ).fetchall()
                 info["recent_events"] = [dict(r) for r in rows]
+            if "arc_test_envs" in tables:
+                rows = conn.execute(
+                    "SELECT env_id, kind, base_url, db_engine, db_path, is_default, updated_at FROM arc_test_envs ORDER BY is_default DESC, env_id ASC"
+                ).fetchall()
+                info["test_env"]["envs"] = [
+                    {**dict(r), "is_default": bool(r["is_default"])} for r in rows
+                ]
+            if "arc_test_actors" in tables:
+                rows = conn.execute(
+                    "SELECT actor_id, env_id, role, account, credential_key, login_url, updated_at FROM arc_test_actors ORDER BY actor_id ASC"
+                ).fetchall()
+                info["test_env"]["actors"] = [
+                    {
+                        "actor_id": r["actor_id"],
+                        "env_id": r["env_id"],
+                        "role": r["role"],
+                        "account": r["account"],
+                        "credential_key": r["credential_key"],
+                        "credential_ready": (
+                            r["credential_key"] in cred_keys
+                            or bool(os.environ.get(r["credential_key"]))
+                        ),
+                        "session_cached": r["actor_id"] in session_actors,
+                        "login_url": r["login_url"],
+                    }
+                    for r in rows
+                ]
+            if "arc_seed_entities" in tables:
+                rows = conn.execute(
+                    "SELECT entity_key, env_id, entity_kind, entity_id, owner_actor, source_save_id FROM arc_seed_entities ORDER BY entity_key ASC"
+                ).fetchall()
+                info["test_env"]["seeds"] = [dict(r) for r in rows]
     except sqlite3.Error as exc:
         info["db_warning"] = str(exc)
     return info
@@ -203,14 +264,20 @@ def cmd_status(args: argparse.Namespace) -> int:
         if line.startswith("worktree ")
     ]
     dirty = [line for line in status_lines.splitlines() if line.strip()]
+    dirty_paths = git_dirty_paths(root)
     db_info = read_arc_db(root)
     handoffs = read_handoffs(root)
+    latest_scope = set(handoffs[0].get("write_scope") or []) if handoffs else set()
+    unscoped_dirty = [p for p in dirty_paths if p not in latest_scope]
+    branch_label = branch or "UNBORN"
+    head_label = head or "NONE"
     payload = {
         "repo_root": str(root),
         "git": {
-            "branch": branch or "UNBORN",
-            "head": head or "NONE",
+            "branch": branch_label,
+            "head": head_label,
             "dirty_count": len(dirty),
+            "unscoped_dirty_count": len(unscoped_dirty),
             "dirty": dirty[:30],
         },
         "worktrees": worktrees,
@@ -223,11 +290,23 @@ def cmd_status(args: argparse.Namespace) -> int:
         print(json.dumps(payload, ensure_ascii=False, indent=2))
         return 0
     print(
-        f"Repo: {root} ({payload['git']['branch']} @ {payload['git']['head']}, dirty={len(dirty)}, worktrees={len(worktrees)})"
+        f"Repo: {root} ({branch_label} @ {head_label}, dirty={len(dirty)}, worktrees={len(worktrees)})"
     )
     print(
         f"arc.db: {'active' if db_info['present'] else 'absent'} | pending_outbox={db_info['pending_outbox']}"
     )
+    tenv = db_info.get("test_env") or {}
+    t_envs = tenv.get("envs") or []
+    t_actors = tenv.get("actors") or []
+    t_seeds = tenv.get("seeds") or []
+    if t_envs or t_actors or t_seeds:
+        primary = t_envs[0] if t_envs else {}
+        ready_actors = sum(1 for a in t_actors if a.get("credential_ready"))
+        print(
+            f"TestEnv: {primary.get('env_id', 'default')} "
+            f"(engine={primary.get('db_engine', 'turso')} db={primary.get('db_path') or 'none'}, "
+            f"actors={ready_actors}/{len(t_actors)} ready, seeds={len(t_seeds)})"
+        )
     for t in [x for x in db_info["tasks"] if x.get("status") != "done"][:8]:
         print(
             f"  - {t.get('id')} [{t.get('status')} v{t.get('version', '?')}]: {t.get('title', '')}"
@@ -243,6 +322,11 @@ def cmd_status(args: argparse.Namespace) -> int:
             print(f"  Scope: {', '.join(h['write_scope'])}")
     if payload["latest_gate_report"]:
         print(f"Latest Gate: {payload['latest_gate_report']}")
+    if unscoped_dirty:
+        print(
+            f"Peer-WIP: {len(unscoped_dirty)} uncommitted path(s) outside declared handoff scope — "
+            "inspect git diff before editing overlapping files to avoid reverting another agent's work"
+        )
     return 0
 
 
@@ -453,7 +537,9 @@ def cmd_plan(args: argparse.Namespace) -> int:
     scope_owners: dict[str, str] = {}
     wave_num = 1 if all_contracts else 0
     while remaining:
-        batch, used, nxt = [], set(), []
+        batch: list[dict[str, Any]] = []
+        used: set[str] = set()
+        nxt: list[dict[str, Any]] = []
         for u in remaining:
             overlap_owners = {
                 scope_owners[f] for f in u["exclusive"] if f in scope_owners
@@ -549,6 +635,29 @@ def git_dirty_paths(root: Path) -> list[str]:
     return paths
 
 
+def parse_handoff_scope(raw: str, cwd: Path) -> list[str]:
+    text = (raw or "").strip()
+    if not text:
+        return []
+    if text.startswith("@"):
+        scope_path = Path(text[1:])
+        if not scope_path.is_absolute():
+            scope_path = cwd / scope_path
+        if not scope_path.is_file():
+            raise SystemExit(f"arc-wave: scope file not found: {scope_path}")
+        entries: list[str] = []
+        for raw_line in scope_path.read_text(encoding="utf-8").splitlines():
+            line = raw_line.rstrip("\r")
+            if " #" in line:
+                line = line.split(" #", 1)[0]
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            entries.append(line[2:] if line.startswith("./") else line)
+        return entries
+    return [s.strip() for s in text.split(",") if s.strip()]
+
+
 def cmd_handoff(args: argparse.Namespace) -> int:
     root = find_repo_root(Path(args.repo))
     hdir = root / ".arc" / "handoff"
@@ -560,7 +669,7 @@ def cmd_handoff(args: argparse.Namespace) -> int:
     task_row = db_info.get("requested_task") or next(
         (t for t in db_info["tasks"] if t.get("id") == args.task), None
     )
-    scope = [s.strip() for s in (args.scope or "").split(",") if s.strip()] or dirty
+    scope = parse_handoff_scope(args.scope or "", Path.cwd())
     packet = {
         "task_id": args.task,
         "agent": args.agent,
@@ -570,6 +679,8 @@ def cmd_handoff(args: argparse.Namespace) -> int:
         "arc_task": task_row,
         "write_scope": scope,
         "dirty_files": dirty,
+        "test_context": db_info.get("test_env")
+        or {"envs": [], "actors": [], "seeds": []},
         "latest_gate_report": latest_gate_report(root),
         "note": args.note or "",
     }
@@ -608,7 +719,11 @@ def main() -> int:
     p_ho.add_argument("--task", required=True)
     p_ho.add_argument("--agent", required=True)
     p_ho.add_argument("--note", default="")
-    p_ho.add_argument("--scope", default="")
+    p_ho.add_argument(
+        "--scope",
+        default="",
+        help="declared comma-separated paths/globs or @<scope-file>; omission grants no source writes",
+    )
     ns = ap.parse_args()
     return {"status": cmd_status, "plan": cmd_plan, "handoff": cmd_handoff}[ns.sub](ns)
 

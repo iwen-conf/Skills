@@ -27,6 +27,8 @@ type PlayOptions struct {
 	RepoRoot string
 	// Engine 检查点存储引擎覆盖选项
 	Engine string
+	// SourceDB 基线TursoDB路径覆盖选项
+	SourceDB string
 	// PGURL PostgreSQL连接串
 	PGURL string
 }
@@ -83,11 +85,12 @@ func playStory(ledger *StoryLedger, s *Storyline, opts PlayOptions) (*PlaySummar
 	if err := ledger.SaveStoryDefinition(s); err != nil {
 		return nil, err
 	}
-	// 2. 按拓扑序构建全量检查点并筛选本次待执行的分支路由
-	cpRecords, err := buildCheckpoints(ledger, s, absRoot, opts.Engine, "", opts.PGURL)
+	// 2. 按拓扑序构建全量检查点、加载已注册测试环境上下文并筛选本次待执行的分支路由
+	cpRecords, err := buildCheckpoints(ledger, s, absRoot, opts.Engine, opts.SourceDB, opts.PGURL)
 	if err != nil {
 		return nil, err
 	}
+	rtCtx := loadRuntimeTestContext(ledger, absRoot, s.EnvID)
 	cpEngines := map[string]string{}
 	for _, cp := range cpRecords {
 		cpEngines[cp.SaveID] = cp.Engine
@@ -107,7 +110,7 @@ func playStory(ledger *StoryLedger, s *Storyline, opts PlayOptions) (*PlaySummar
 	startedAt := nowUTC()
 	outcomes := make([]routeExecutionOutcome, len(selected))
 	execOne := func(idx int, r Route) {
-		outcomes[idx] = executeRoute(s, r, runID, absRoot, cpEngines[r.LoadSave], opts)
+		outcomes[idx] = executeRoute(s, r, runID, absRoot, cpEngines[r.LoadSave], opts, rtCtx)
 	}
 	if opts.Parallel && len(selected) > 1 {
 		var wg sync.WaitGroup
@@ -171,7 +174,7 @@ func playStory(ledger *StoryLedger, s *Storyline, opts PlayOptions) (*PlaySummar
 	}, nil
 }
 
-// executeRoute 克隆隔离分片快照并编排单条路由的步骤级与路由级六维验证
+// executeRoute 克隆隔离分片快照、注入已注册测试账号与种子数据并编排单条路由的六维验证
 // 请求体
 // s 故事线定义指针
 // r 当前待执行路由定义
@@ -179,10 +182,11 @@ func playStory(ledger *StoryLedger, s *Storyline, opts PlayOptions) (*PlaySummar
 // repoRoot 仓库根目录绝对路径
 // engine 检查点存储引擎类型
 // opts 推演控制参数
+// rtCtx 运行时测试环境与角色凭据上下文指针
 // 响应体
 // outcome 包含路由收据与六维步骤轨迹的执行结果
-func executeRoute(s *Storyline, r Route, runID, repoRoot, engine string, opts PlayOptions) routeExecutionOutcome {
-	// 1. 克隆检查点至路由专属隔离命名空间并初始化跨步骤变量文件
+func executeRoute(s *Storyline, r Route, runID, repoRoot, engine string, opts PlayOptions, rtCtx *runtimeTestContext) routeExecutionOutcome {
+	// 1. 克隆检查点至路由专属隔离命名空间并预置种子变量与测试账号环境变量
 	clonePath, workDir, err := cloneCheckpointWithDir(repoRoot, s.StoryID, r.LoadSave, r.RuntimeNS, engine, opts.PGURL)
 	if err != nil {
 		return routeExecutionOutcome{
@@ -191,15 +195,24 @@ func executeRoute(s *Storyline, r Route, runID, repoRoot, engine string, opts Pl
 	}
 	varsFile := filepath.Join(workDir, "arc_vars.json")
 	routeVars := FactMap{}
-	_ = os.WriteFile(varsFile, []byte("{}\n"), 0o644)
+	if rtCtx != nil {
+		for _, seed := range rtCtx.Seeds {
+			routeVars["seed."+seed.EntityKey] = FactString(seed.EntityID)
+		}
+	}
+	saveVarsToFile(varsFile, routeVars)
 	baseEnv := append(os.Environ(),
 		"SHARD_NS="+r.RuntimeNS,
 		"ARC_STORY_ID="+s.StoryID,
 		"ARC_ROUTE_ID="+r.RouteID,
 		"ARC_LOAD_SAVE="+r.LoadSave,
 		"ARC_CLONE_PATH="+clonePath,
+		"ARC_SHARD_DB="+clonePath,
 		"ARC_VARS_FILE="+varsFile,
 	)
+	if rtCtx != nil && len(rtCtx.EnvVars) > 0 {
+		baseEnv = append(baseEnv, rtCtx.EnvVars...)
+	}
 	if opts.Blind {
 		baseEnv = append(baseEnv, "ARC_BLIND_MODE=1", "ARC_BLIND_MASK="+strings.Join(s.BlindMask, ","))
 	}
@@ -233,8 +246,12 @@ func executeRoute(s *Storyline, r Route, runID, repoRoot, engine string, opts Pl
 	var traces []StepTraceRecord
 	probesPassed := 0
 	softlock := false
+	var secrets []string
+	if rtCtx != nil {
+		secrets = rtCtx.SecretValues
+	}
 	if hasStepCmds {
-		outcome, passed, locked, halted := executeDeclaredSteps(s, r, runID, repoRoot, varsFile, baseEnv, routeVars, probesTotal, &logBuf, &traces)
+		outcome, passed, locked, halted := executeDeclaredSteps(s, r, runID, repoRoot, varsFile, baseEnv, routeVars, probesTotal, &logBuf, &traces, rtCtx)
 		probesPassed = passed
 		softlock = locked
 		if halted {
@@ -242,21 +259,22 @@ func executeRoute(s *Storyline, r Route, runID, repoRoot, engine string, opts Pl
 		}
 	}
 	if hasRouteVerifyCmd {
-		outcome, passed, locked, halted := executeRouteVerifyCommand(s, r, runID, repoRoot, varsFile, baseEnv, routeVars, hasStepCmds, probesTotal, probesPassed, softlock, &logBuf, &traces)
+		outcome, passed, locked, halted := executeRouteVerifyCommand(s, r, runID, repoRoot, varsFile, baseEnv, routeVars, hasStepCmds, probesTotal, probesPassed, softlock, &logBuf, &traces, secrets)
 		probesPassed = passed
 		softlock = locked
 		if halted {
 			return outcome
 		}
 	}
+	safeLog := redactSecrets(logBuf.String(), secrets)
 	if softlock {
 		return routeExecutionOutcome{
-			route:  finalizeRouteRecord(s, r, runID, string(VerdictFail), true, probesTotal, probesPassed, "", logBuf.String()),
+			route:  finalizeRouteRecord(s, r, runID, string(VerdictFail), true, probesTotal, probesPassed, "", safeLog),
 			traces: traces,
 		}
 	}
 	return routeExecutionOutcome{
-		route:  finalizeRouteRecord(s, r, runID, string(VerdictPass), false, probesTotal, probesPassed, r.UnlocksEnding, logBuf.String()),
+		route:  finalizeRouteRecord(s, r, runID, string(VerdictPass), false, probesTotal, probesPassed, r.UnlocksEnding, safeLog),
 		traces: traces,
 	}
 }

@@ -9,15 +9,18 @@ Actions are skills; tech stacks are shared references loaded only when touched.
 ```text
 Skills/
 ├── AGENTS.md                 # Stateless cross-agent handoff, wave execution & push ledger rules
-├── skills/                   # Exactly 6 global skills (~560 tokens startup metadata)
+├── skills/                   # 5 global skills + workspace-scoped lazycat (~/Documents/Code/Lazycat) + on-demand ~/.agents/catalog
 │   ├── _shared/              # Stack & contract rules loaded on demand:
-│   │   ├── contract.md       # Ownership, simplicity ladder, root-cause & anti-rot gates
+│   │   ├── contract.md       # Lean hot-path contract (merge/transfer details in merge-and-deploy.md)
+│   │   ├── merge-and-deploy.md # Branch merge reconciliation, wcp/rsync transfer & multi-channel release rules
 │   │   ├── handoff.md        # .arc/arc.db CAS state machine & arc-wave rules
+│   │   ├── host-env.md       # Machine environment reference (Kiri, .60 Rust, vp+bun, remote PG, cua-driver, Lark whiteboard)
 │   │   ├── ui-system.md      # Linear x Apple Notes UI standard & anti-slop matrix
 │   │   ├── web-frontend.md   # 2026 Web frontend baseline (Vite/Astro, React 19, TanStack, shadcn/ui, Orval)
 │   │   ├── debugging.md      # Root-cause debugging ladder, bisect, blast sweep & diff audit traps
 │   │   ├── api-contract.md   # HTTP, JSON, idempotency & upload rules
-│   │   ├── go-conventions.md # Go layering, strong typing, comments, concurrency & SQL CAS rules
+│   │   ├── go-conventions.md # Lean Go rules: Explicit Architecture, zero any, comments & SQL CAS (templates in go-examples.md)
+│   │   ├── go-examples.md    # On-demand iwen-example directory layout & canonical commented Go templates
 │   │   ├── android.md        # Kotlin/Compose, AGP 9, Nav 3, redroid & avdslim
 │   │   ├── harmonyos.md      # ArkTS/ArkUI Stage, API 24 baseline & TS migration
 │   │   ├── apple-native.md   # Swift/SwiftUI (iOS, iPadOS, macOS, visionOS) & HIG
@@ -27,7 +30,7 @@ Skills/
 │   ├── arc-verify/           # 34-technique polyglot verification (--profile fast|standard|deep) + TLA+/Quint formal + 6D Storyline + arc.db receipts
 │   ├── arc-audit/            # 4-submode AI review: design, accept (Browser/GUI SOP + acceptance_bundle.py), domain-scoped sec-cost & arch-ui
 │   ├── check/                # Gate-verified Git, pre-push 3-table ledger (push_summary.py), PR, release & CNB (references/)
-│   └── lazycat/              # Lazycat intake -> boundary -> <=12MB LPK ship (references/manifest-spec.md) & update
+│   └── lazycat/              # Workspace-only (~/Documents/Code/Lazycat): intake -> boundary -> <=12MB LPK ship (references/manifest-spec.md) & update
 ├── docs/                     # On-demand standard docs (00/01/02/03/07/10) + repo engineering guides
 ├── hosts/                    # Host profiles & adapters (claude, codex, grok, gemini, cursor)
 ├── tests/                    # Automated pytest regression suites for gate.sh, arc-wave, docs_scaffold, push_summary & sync.sh
@@ -38,7 +41,7 @@ Skills/
 ## Install & Verify
 
 ```bash
-bash scripts/sync.sh                  # Sync 6 skills to Claude / Codex / Grok / Gemini / Cursor (retains third-party skills)
+bash scripts/sync.sh                  # Sync 5 global skills + allowed externals to 5 hosts, lazycat -> ~/Documents/Code/Lazycat, catalog -> ~/.agents/catalog
 bash scripts/sync.sh --prune-extra    # Also archive unlisted/extra skills to ~/.agents/skills-backup-<ts>
 bash scripts/sync.sh --check          # Verify frontmatter, openai.yaml bounds, links, 14 scripts & all host roots
 python3 skills/arc-plan/scripts/docs_scaffold.py check --repo .   # Validate on-demand docs/ indexes & relative links

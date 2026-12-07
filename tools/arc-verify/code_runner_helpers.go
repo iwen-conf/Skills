@@ -155,8 +155,16 @@ func verifyLiveCommandReady(cmdStr string, tech PlannedTechnique, cache *toolPro
 	if prog == "" {
 		return false, "empty command"
 	}
-	// 3. 若命令以复合 Shell 关键字、子壳括号或 test 方括号起始，则直接探测所属目录适配器的底层二进制
+	// 3. 若命令以复合 Shell 关键字、子壳括号或 test 方括号起始，则直接探测所属目录适配器的底层二进制（兼容fallback工具）
 	if prog == "sh" || prog == "bash" || prog == "for" || prog == "if" || prog == "[" || strings.HasPrefix(prog, "(") {
+		if strings.Contains(strings.ToLower(tech.ToolName), "fallback") {
+			if tech.Language == "go" && (cache == nil || cache.binAvailable["go"]) {
+				return true, ""
+			}
+			if tech.Language == "rust" && (cache == nil || cache.cargoReady) {
+				return true, ""
+			}
+		}
 		if spec, ok := findCodeTechnique(tech.TechniqueID); ok {
 			if adapter, okA := selectToolAdapter(spec, tech.Language); okA {
 				return probeAdapterAvailability(adapter, cache)

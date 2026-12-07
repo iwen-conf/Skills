@@ -628,3 +628,71 @@ func (s *InvoiceService) ChargeOrder(orderID string) error {
 		t.Fatalf("expected usage log to be removed after --clear, err=%v", err)
 	}
 }
+
+// TestManifestSchemaUpgradeMarksLegacyIndexStale 验证旧版v1索引清单触发doctor过期标记并由index自动升级至v2
+func TestManifestSchemaUpgradeMarksLegacyIndexStale(t *testing.T) {
+	dir := t.TempDir()
+	cacheDir := t.TempDir()
+	t.Setenv("ARC_IDX_CACHE_DIR", cacheDir)
+	t.Setenv("ARC_IDX_NO_USAGE_LOG", "1")
+
+	if err := os.MkdirAll(filepath.Join(dir, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "a.go"), []byte("package demo\n\nfunc Hello() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. 首次建立索引并确认清单版本为 currentManifestVersion (v2)
+	if err := cmdIndex([]string{"--repo", dir, "--quiet"}); err != nil {
+		t.Fatalf("initial cmdIndex failed: %v", err)
+	}
+	repo, err := findRepo(dir)
+	if err != nil {
+		t.Fatalf("findRepo: %v", err)
+	}
+	m := loadManifest(repo)
+	if m == nil || m.Version != currentManifestVersion {
+		t.Fatalf("expected manifest version %d, got %+v", currentManifestVersion, m)
+	}
+
+	// 2. 模拟历史 v1 清单并确认 loadManifest 返回 nil 且 doctor 报 index_stale=true
+	if err := os.WriteFile(manifestFilePath(repo), []byte(`{"version":1,"files":{"a.go":"legacy"}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := loadManifest(repo); got != nil {
+		t.Fatalf("expected legacy v1 manifest to be invalidated, got %+v", got)
+	}
+
+	origStdout := os.Stdout
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdout = w
+	docErr := cmdDoctor([]string{"--repo", dir, "--format", "json"})
+	_ = w.Close()
+	os.Stdout = origStdout
+	var buf bytes.Buffer
+	_, _ = io.Copy(&buf, r)
+	_ = r.Close()
+	if docErr != nil {
+		t.Fatalf("cmdDoctor failed: %v", docErr)
+	}
+	var rep doctorReport
+	if err := json.Unmarshal(buf.Bytes(), &rep); err != nil {
+		t.Fatalf("unmarshal doctorReport: %v\nraw=%s", err, buf.String())
+	}
+	if !rep.IndexStale {
+		t.Fatalf("expected doctor to mark legacy v1 manifest as index_stale=true, got %+v", rep)
+	}
+
+	// 3. 不带 --force 再次执行 cmdIndex 应自动升级清单至 v2
+	if err := cmdIndex([]string{"--repo", dir, "--quiet"}); err != nil {
+		t.Fatalf("upgrade cmdIndex failed: %v", err)
+	}
+	upgraded := loadManifest(repo)
+	if upgraded == nil || upgraded.Version != currentManifestVersion {
+		t.Fatalf("expected upgraded manifest version %d, got %+v", currentManifestVersion, upgraded)
+	}
+}

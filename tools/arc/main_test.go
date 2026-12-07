@@ -83,6 +83,7 @@ func TestLegacyBackendArgumentAndExitForwarding(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
+			t.Chdir(dir)
 			capture := filepath.Join(dir, "args.txt")
 			script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$ARC_CAPTURE\"\nexit 17\n"
 			if err := os.WriteFile(filepath.Join(dir, tc.binary), []byte(script), 0700); err != nil {
@@ -109,6 +110,7 @@ func TestDelegationPreservesBackendExitCode(t *testing.T) {
 		t.Skip("shell stub uses /bin/sh")
 	}
 	dir := t.TempDir()
+	t.Chdir(dir)
 	for _, name := range []string{"arc-idx", "arc-verify"} {
 		path := filepath.Join(dir, name)
 		if err := os.WriteFile(path, []byte("#!/bin/sh\nexit 19\n"), 0755); err != nil {

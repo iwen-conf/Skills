@@ -61,7 +61,7 @@ func profileRepository(repoRoot string, probeTools bool) (*RepoCodeProfile, erro
 			return nil
 		}
 		if d.IsDir() {
-			if path != absRoot && (wsIgnoreDirs[d.Name()] || strings.HasPrefix(d.Name(), ".")) {
+			if path != absRoot && (wsIgnoreDirs[d.Name()] || d.Name() == "archive" || strings.HasPrefix(d.Name(), ".")) {
 				return fs.SkipDir
 			}
 			return nil
@@ -72,6 +72,9 @@ func profileRepository(repoRoot string, probeTools bool) (*RepoCodeProfile, erro
 		}
 		rel = filepath.ToSlash(rel)
 		lowRel := strings.ToLower(rel)
+		if isArchivedOrIgnoredRelPath(lowRel) {
+			return nil
+		}
 		base := filepath.Base(rel)
 		lowBase := strings.ToLower(base)
 		ext := strings.ToLower(filepath.Ext(rel))
@@ -131,8 +134,9 @@ func profileRepository(repoRoot string, probeTools bool) (*RepoCodeProfile, erro
 		return nil, walkErr
 	}
 
-	// 3. 整理清单、特性、多模块统计与语言排序，并附加基线信号
+	// 3. 整理清单、Go子模块、特性、多模块统计与语言排序，并附加基线信号
 	sort.Strings(profile.Manifests)
+	profile.GoModuleDirs = collectGoModuleDirs(profile.Manifests)
 	for f := range featureSeen {
 		profile.CargoFeatures = append(profile.CargoFeatures, f)
 	}

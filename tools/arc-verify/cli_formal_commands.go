@@ -71,6 +71,10 @@ func cmdFormalCheck(args []string) int {
 	if err != nil {
 		return 2
 	}
+	visited := map[string]bool{}
+	fl.Visit(func(f *flag.Flag) {
+		visited[f.Name] = true
+	})
 	if len(pos) > 0 && *specPath == "" {
 		*specPath = pos[0]
 	}
@@ -86,7 +90,7 @@ func cmdFormalCheck(args []string) int {
 		fmt.Fprintf(os.Stderr, "arc verify formal check: %v\n", err)
 		return 1
 	}
-	if ledger, lErr := openStoryLedger(*dbPath); lErr == nil {
+	if ledger, lErr := openStoryLedger(resolveVerifyDBPath(*dbPath, *repoDir, visited["db"])); lErr == nil {
 		_ = persistFormalCheckReport(ledger, rep)
 		_ = ledger.Close()
 	}

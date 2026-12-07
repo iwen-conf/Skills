@@ -381,7 +381,7 @@ func scanSourceCodeFile(
 		if strings.Contains(trimmed, "#[rstest]") || strings.Contains(trimmed, "rstest::") {
 			addHarness("rstest", rel)
 		}
-		if strings.Contains(trimmed, "#[kani::proof]") {
+		if lang == "rust" && strings.Contains(trimmed, "#[kani::proof]") {
 			addHarness("kani", rel)
 			addSignal("has_formal_harness", "#[kani::proof] detected", rel, ln)
 		}
@@ -454,28 +454,36 @@ func scanSourceCodeFile(
 				strings.Contains(trimmed, "asyncio.gather") || strings.Contains(trimmed, "threading.Barrier") ||
 				(lang == "go" && (strings.Contains(trimmed, "go func") || strings.Contains(trimmed, "sync.WaitGroup"))) {
 				addHarness("concurrent", rel)
+				addHarness(lang+":concurrent", rel)
 			}
 			switch {
 			case strings.Contains(low, "boundary"):
 				addHarness("boundary", rel)
+				addHarness(lang+":boundary", rel)
 				addSignal("has_boundary_constraints", trimmed, rel, ln)
 			case strings.Contains(low, "differential"):
 				addHarness("differential", rel)
+				addHarness(lang+":differential", rel)
 				addSignal("has_reference_or_dual_impl", trimmed, rel, ln)
 			case strings.Contains(low, "metamorphic"):
 				addHarness("metamorphic", rel)
+				addHarness(lang+":metamorphic", rel)
 				addSignal("has_numeric_or_search_transform", trimmed, rel, ln)
 			case strings.Contains(low, "combinatorial"):
 				addHarness("combinatorial", rel)
+				addHarness(lang+":combinatorial", rel)
 				addSignal("has_feature_or_option_matrix", trimmed, rel, ln)
 			case strings.Contains(low, "stress"):
 				addHarness("stress", rel)
+				addHarness(lang+":stress", rel)
 				addSignal("has_hot_path_or_perf_budget", trimmed, rel, ln)
 			case strings.Contains(low, "soak"):
 				addHarness("soak", rel)
+				addHarness(lang+":soak", rel)
 				addSignal("has_network_or_service_entrypoint", trimmed, rel, ln)
 			case strings.Contains(low, "model_based") || strings.Contains(low, "modelbased"):
 				addHarness("model_based", rel)
+				addHarness(lang+":model_based", rel)
 				addSignal("has_state_machine_or_protocol", trimmed, rel, ln)
 			}
 			continue
@@ -971,11 +979,14 @@ func resolveDynamicToolCommand(
 			avail = true
 		}
 	}
-	// 2. 针对 Go 仓库在缺失 golangci-lint 时回退标准 go vet ./...
+	// 2. 针对 Go 仓库在缺失 golangci-lint 时回退标准 go vet ./... 并适配多子模块 go.mod 布局
 	if lang == "go" && techID == "static_analysis" && !avail && cache != nil && cache.binAvailable["go"] {
 		cmd = "go vet ./..."
 		toolName = "go vet (fallback)"
 		avail = true
+	}
+	if lang == "go" && profile != nil && len(profile.GoModuleDirs) > 0 {
+		cmd = rewriteGoMultiModuleCommand(techID, cmd, profile.GoModuleDirs)
 	}
 	return cmd, toolName, avail
 }

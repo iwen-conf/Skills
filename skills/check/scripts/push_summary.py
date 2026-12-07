@@ -3,7 +3,7 @@
 
 Python 3 standard library only. Read-only against Git state; never mutates the repo.
 Usage:
-  python3 ~/.agents/skills/check/scripts/push_summary.py [--repo DIR] [--base REF] [--head REF] [--worktree] [--json]
+  python3 ~/.agents/skills/check/scripts/push_summary.py [--repo DIR] [--base REF] [--head REF] [--worktree] [--task SLUG] [--require-stage STAGE] [--json]
 """
 
 from __future__ import annotations
@@ -18,6 +18,14 @@ from pathlib import Path
 from typing import Any
 
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+STAGE_RANKS = {
+    "edit_only": 0,
+    "commit": 1,
+    "push": 2,
+    "pr_open": 3,
+    "pr_merge": 4,
+    "deploy": 5,
+}
 STATUS_LABEL = {
     "A": "新增",
     "D": "删除",
@@ -296,8 +304,35 @@ def summarize_side(
     )
 
 
+def resolve_task_slug(task_arg: str | None, branch: str) -> str:
+    raw = (task_arg or "").strip() or (branch if branch not in ("", "DETACHED") else "")
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "-", raw).lstrip(".-")
+    return slug or "default"
+
+
+def read_delivery_ceiling(
+    root: Path, task_arg: str | None, branch: str
+) -> tuple[str | None, str | None]:
+    slug = resolve_task_slug(task_arg, branch)
+    baseline_path = root / ".arc" / "artifacts" / slug / "baseline.json"
+    if not baseline_path.is_file():
+        return None, None
+    try:
+        data = json.loads(baseline_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None, None
+    ceiling = data.get("delivery_ceiling")
+    if isinstance(ceiling, str) and ceiling in STAGE_RANKS:
+        return ceiling, slug
+    return None, None
+
+
 def collect_summary(
-    root: Path, base_arg: str | None, head_ref: str, worktree_flag: bool = False
+    root: Path,
+    base_arg: str | None,
+    head_ref: str,
+    worktree_flag: bool = False,
+    task_arg: str | None = None,
 ) -> dict[str, Any]:
     _, branch_raw, _ = run_git(root, ["rev-parse", "--abbrev-ref", "HEAD"])
     branch = branch_raw.strip() or "DETACHED"
@@ -392,6 +427,7 @@ def collect_summary(
             files.append(item)
         files.sort(key=lambda x: x["path"])
 
+    ceiling, ceiling_task = read_delivery_ceiling(root, task_arg, branch)
     return {
         "repo_root": str(root),
         "mode": mode,
@@ -402,6 +438,8 @@ def collect_summary(
         "base": base_sha,
         "base_short": base_sha[:8],
         "push_remotes": push_remotes,
+        "delivery_ceiling": ceiling,
+        "delivery_ceiling_task": ceiling_task,
         "dirty_count": len(dirty_files),
         "commits": commits,
         "totals": {
@@ -471,6 +509,10 @@ def render_markdown(data: dict[str, Any]) -> str:
         f"- **Push Remote**: {', '.join(f'`{r}`' for r in data['push_remotes']) or '未配置远端'}",
         f"- **底层变更规模**: `{len(data['commits'])}` commits | `{len(grouped)}` 个模块 | `{totals['files']}` files (`+{totals['added_files']}` 新增 / `-{totals['deleted_files']}` 删除 / `~{totals['modified_files']}` 修改)",
     ]
+    if data.get("delivery_ceiling"):
+        lines.append(
+            f"- **Delivery Ceiling**: `{data['delivery_ceiling']}` (task: `{data.get('delivery_ceiling_task') or 'default'}`)"
+        )
     if data["dirty_count"] and data["mode"] != "worktree":
         lines.append(
             f"- **工作区提示**: 当前有 `{data['dirty_count']}` 条未提交变更未包含在本次 commit 区间内（可传 `--worktree` 预览）。"
@@ -555,15 +597,37 @@ def main() -> int:
         help="Diff HEAD against live working tree + untracked files",
     )
     ap.add_argument(
+        "--task",
+        default=None,
+        help="Task slug to read frozen delivery_ceiling from .arc/artifacts/<slug>/baseline.json",
+    )
+    ap.add_argument(
+        "--require-stage",
+        choices=tuple(STAGE_RANKS.keys()),
+        default=None,
+        help="Verify frozen delivery_ceiling authorizes this delivery stage",
+    )
+    ap.add_argument(
         "--json", action="store_true", help="Emit JSON payload instead of Markdown"
     )
     ns = ap.parse_args()
     try:
         root = resolve_repo_root(Path(ns.repo))
-        data = collect_summary(root, ns.base, ns.head, worktree_flag=ns.worktree)
+        data = collect_summary(
+            root, ns.base, ns.head, worktree_flag=ns.worktree, task_arg=ns.task
+        )
     except RuntimeError as exc:
         print(f"push_summary: {exc}", file=sys.stderr)
         return 2
+    ceiling = data.get("delivery_ceiling")
+    if ns.require_stage and ceiling is not None:
+        if STAGE_RANKS[ns.require_stage] > STAGE_RANKS[ceiling]:
+            print(
+                f"push_summary: BLOCKED: task '{data.get('delivery_ceiling_task')}' "
+                f"delivery_ceiling is '{ceiling}'; stage '{ns.require_stage}' lacks explicit user authorization",
+                file=sys.stderr,
+            )
+            return 1
     if ns.json:
         print(json.dumps(data, ensure_ascii=False, indent=2))
     else:

@@ -20,7 +20,7 @@ Rebuild once via `arc idx index --quiet` only if `healthy: false` or `index_stal
 | `arc idx files [pattern]` / `arc idx stats` | Candidate file inventory & LOC breakdown | Architecture mapping & hotspot detection |
 | `arc idx usage [--days 14] [--zero-hits] [--tail 20]` | Local usage telemetry (`~/.cache/ai-code-index/usage.jsonl`): calls, P50/P95 latency, engines, agents & zero-hit/error queries | Review real query patterns & prioritize future `arc idx` optimizations |
 
-- **Query Ladder**: `skeleton` -> `symbol --exact` -> `impact --prod-only` -> `search --prod-only` -> `ast` -> host fallback (`rg`/`grep` **only** if `arc` fails after 1 repair; label `fallback:<tool>`). Zero hits -> relax exact -> case-insensitive -> substring -> report `not found (queries: ...)` (never invent symbols/columns).
+- **Query Ladder**: `skeleton` -> `symbol --exact` -> `impact --prod-only` -> `search --prod-only` -> `ast`. Fallback only to `rg` / `fd` when doctor confirms an unavailable engine, index corruption survives an index repair, or the target is outside every repository; report the actual reason and `fallback:<tool>`. Zero hits -> relax exact -> case-insensitive -> substring -> report `not found (queries: ...)` with the searched branches/roots (never invent symbols/columns or generalize one branch's miss).
 - **8-Row Impact Checklist** (mandatory before changing public signatures, schemas, DTOs, or contracts):
   1. Definition (`symbol`) | 2. Production callers (`search --prod-only` + `ast`) | 3. Constructors / writers / serializers | 4. Readers / deserializers / JSON tags | 5. API contract & client consumers | 6. DB schema / migrations / foreign keys (`impact`) | 7. Async events / queues / cron jobs (`impact`) | 8. Tests & storyline `world_flags`.
 
@@ -39,6 +39,8 @@ draft -> ready -> running <-> verifying -> done
 - Ready for independent check: `arc task transition --id <ID> --to verifying --expected-version <N+1>`
 - Finalize: `arc index flush --repo .` -> `arc task complete --id <ID> --expected-version <N+2>`
 
+Preserve the existing task's **目标 / 允许变化 / 必须保留 / 验收**, latest effective user decisions, exact authorized deletions and delivery stage alongside `write_scope`. Start `gate.sh` with `--scope <file>` and applicable `--require-check <family>`; check inherits these declarations. A contract change must follow effective user authorization and retain the original HEAD/hashes, failures and decision trail; never overwrite a baseline to hide scope drift. On handoff, put this compact intent summary, remaining requirements and the exact last failing command in the existing task document and `arc-wave handoff --note`; use `test_context` only for non-secret environment metadata. Private conversation retrieval can locate prior work, but cannot replace current Git/ledger facts.
+
 ## 3. Code + DB Wave Compilation (`arc-wave`)
 
 Never ask an LLM to hand-compute pairwise-disjoint `plan-dag.yaml`:
@@ -47,4 +49,14 @@ Never ask an LLM to hand-compute pairwise-disjoint `plan-dag.yaml`:
    - `>= 40%` file overlap -> coalesced into one task unit.
    - Partial overlap -> serialized provider-before-caller across consecutive waves; hub registries (`router.go`, `main.go`, `package.json`, `go.mod`) deferred to a thin wiring step.
    - `0%` overlap -> scheduled in parallel `git worktree` directories.
-3. **Mid-Task Agent Switch**: Run `arc-wave handoff --task <ID> --agent <runtime> --note "..."` on exit, and `arc-wave status` on entry in the next agent.
+3. **Mid-Task Agent Switch & Implicit Peer-WIP Ingress**: Run `arc-wave handoff --task <ID> --agent <runtime> --scope '<path1,path2>'` (or `--scope @<scope_file>` reusing `gate.sh`'s scope file) `--note "..."` on exit, and `arc-wave status` on entry in the next agent. Omission grants an empty write scope; `dirty_files` is state evidence, never write permission. Read back the packet's HEAD, exact scope and remaining checks before handing it over, preserving an existing task's authorization without asking again. When entering a dirty worktree **without** a fresh handoff packet (or when `arc-wave status` reports `Peer-WIP`), inspect `git diff` before editing overlapping files so you never revert another Agent's recent fix; if files mutate mid-turn from a concurrent Agent, pause overlapping edits and confirm.
+
+## 4. Unified TursoDB Ledger & Cross-Session Test Baseline (`arc testenv`)
+
+All task state, verification/formal/storyline receipts, and registered test baselines live in one TursoDB ledger (`.arc/arc.db`, WAL-truncated on close, git-excluded via `.git/info/exclude` + `.arc/.gitignore`):
+
+- **Bootstrap & Verify Baseline**: `arc testenv init --repo . --env <id> --kind isolated|sync --url <base_url> --db-engine turso --db-path <rel_db> [--seed-cmd "..."] [--require-table t1,t2]` — validates non-empty TursoDB via `PRAGMA quick_check` and required table row counts (rejects 0-byte empty DBs).
+- **Persist Role Accounts & `0600` Credentials**: `arc testenv actor set --repo . --env <id> --id <actor> --role <role> --account <user> [--password ... | --password-stdin] [--login-url /api/login | --login-cmd "..."]` — stores non-secret metadata in `.arc/arc.db` and secrets exclusively in git-excluded `0600` `.arc/test-credentials.local.json` / `.arc/sessions.local.json`.
+- **Register Seed Business Entities**: `arc testenv seed set --repo . --env <id> --key <key> --kind <kind> --entity-id <id> [--owner <actor>]`.
+- **Inspect, Refresh Auth & Run**: `arc testenv status --repo . [--verify-db]`, `arc testenv login --repo . --actor <id>`, and `arc testenv exec --repo . [--actor <id>] -- <cmd...>` inject `ARC_TEST_*`, `ARC_ACTOR_*`, `ARC_SEED_*`, and `ARC_CURRENT_*` automatically.
+- **Automatic Handoff Propagation**: `arc-wave status` prints `TestEnv:` readiness and `arc-wave handoff` embeds non-secret `test_context` (with `credential_ready` / `session_cached` booleans only—never plaintext secrets) into `.arc/handoff/<task>.json`, so `arc-verify` and clean-context `arc-audit` (`accept`) inherit the exact registered accounts and seeded TursoDB baseline.

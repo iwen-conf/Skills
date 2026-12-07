@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unified sync & validation engine for the 6-skill architecture across all configured and linked hosts."""
+"""Sync declared installed hosts while preserving unowned content and recoverable backups."""
 
 from __future__ import annotations
 
@@ -33,6 +33,9 @@ class HostSpec(TypedDict, total=False):
 class HostProfiles(TypedDict, total=False):
     source_root: str
     skills: list[str]
+    workspace_skills: dict[str, list[str]]
+    catalog_root: str
+    catalog_skills: dict[str, str]
     external_targets: dict[str, str]
     allowed_external: list[str]
     external_pins: dict[str, ExternalPin]
@@ -51,12 +54,15 @@ SHARED_TICK_RE = re.compile(
 
 SHARED_DOCS = (
     "contract.md",
+    "merge-and-deploy.md",
     "handoff.md",
+    "host-env.md",
     "ui-system.md",
     "web-frontend.md",
     "debugging.md",
     "api-contract.md",
     "go-conventions.md",
+    "go-examples.md",
     "android.md",
     "harmonyos.md",
     "apple-native.md",
@@ -137,6 +143,41 @@ def discover_linked_roots(pool_dir: Path, excluded: set[Path]) -> list[Path]:
     return sorted(found_roots)
 
 
+def installed_hosts(profiles: HostProfiles) -> list[tuple[str, HostSpec]]:
+    """Directory remnants are not proof that an agent is still installed."""
+    active = []
+    for host, spec in profiles["hosts"].items():
+        commands = ("gemini", "agy") if host == "gemini" else (host,)
+        if any(shutil.which(command) for command in commands):
+            active.append((host, spec))
+    return active
+
+
+def workspace_host_targets(
+    ws_root: Path, active_hosts: list[tuple[str, HostSpec]]
+) -> list[tuple[str, Path, str]]:
+    """Map installed hosts to deduplicated workspace-local skill discovery directories."""
+    mapping: dict[str, tuple[str, Path, str]] = {
+        "gemini": ("agents", ws_root / ".agents" / "skills", "symlink"),
+        "codex": ("agents", ws_root / ".agents" / "skills", "symlink"),
+        "claude": ("claude", ws_root / ".claude" / "skills", "symlink"),
+        "cursor": ("cursor", ws_root / ".cursor" / "skills", "symlink"),
+        "grok": ("grok", ws_root / ".grok" / "skills", "inline_bundle"),
+    }
+    targets: list[tuple[str, Path, str]] = []
+    seen_paths: set[Path] = set()
+    for host, _ in active_hosts:
+        item = mapping.get(host)
+        if not item:
+            continue
+        label, target_path, mode = item
+        if target_path in seen_paths:
+            continue
+        seen_paths.add(target_path)
+        targets.append((label, target_path, mode))
+    return targets
+
+
 def check_external_pins(profiles: HostProfiles, errors: list[str]) -> None:
     pins = profiles.get("external_pins", {})
     for skill_name, spec in sorted(pins.items()):
@@ -149,8 +190,7 @@ def check_external_pins(profiles: HostProfiles, errors: list[str]) -> None:
             continue
         proc = subprocess.run(
             ["git", "-C", str(repo_path), "rev-parse", "HEAD"],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            capture_output=True,
             text=True,
             check=False,
         )
@@ -168,19 +208,29 @@ def check_external_pins(profiles: HostProfiles, errors: list[str]) -> None:
 
 def check_all(root: Path, profiles: HostProfiles) -> int:
     pool = Path(profiles["source_root"]).expanduser()
-    expected = set(profiles["skills"])
+    global_skills = set(profiles["skills"])
+    workspace_skills_map = profiles.get("workspace_skills", {})
+    workspace_skill_names = set(workspace_skills_map.keys())
+    expected_repo_skills = global_skills | workspace_skill_names
+    workspace_only = workspace_skill_names - global_skills
+    allowed_ext = set(profiles.get("allowed_external", []))
+    catalog_skills_map = profiles.get("catalog_skills", {})
+    catalog_only = set(catalog_skills_map.keys()) - global_skills - allowed_ext
+    non_global_skills = workspace_only | catalog_only
     errors: list[str] = []
 
     skill_files = sorted(root.glob("skills/*/SKILL.md"))
     found = {sf.parent.name for sf in skill_files}
-    if found != expected:
+    if found != expected_repo_skills:
         errors.append(
-            f"expected exactly 6 skills {sorted(expected)}, found {sorted(found)}"
+            f"expected exactly {len(expected_repo_skills)} skills "
+            f"{sorted(expected_repo_skills)}, found {sorted(found)}"
         )
 
     for sf in skill_files:
         text = sf.read_text(encoding="utf-8")
         lines = text.splitlines()
+        fm_body = ""
         if len(lines) > 80:
             errors.append(
                 f"{sf.relative_to(root)}: exceeds 80-line budget ({len(lines)} lines)"
@@ -192,21 +242,33 @@ def check_all(root: Path, profiles: HostProfiles) -> int:
         ):
             errors.append(f"{sf.relative_to(root)}: invalid YAML frontmatter")
         else:
-            end_fm = [i for i, ln in enumerate(lines[1:10], 1) if ln.strip() == "---"][
-                0
-            ]
+            end_fm = next(
+                i for i, ln in enumerate(lines[1:10], 1) if ln.strip() == "---"
+            )
             fm_body = "\n".join(lines[1:end_fm])
-            desc_m = re.search(r"^description:\s*(.+)$", fm_body, re.M)
-            if desc_m and ("<" in desc_m.group(1) or ">" in desc_m.group(1)):
+            desc_m = re.search(r"^description:\s*(.+)$", fm_body, re.MULTILINE)
+            try:
+                description = json.loads(desc_m.group(1)) if desc_m else None
+            except json.JSONDecodeError:
+                description = None
+            if not isinstance(description, str):
+                errors.append(
+                    f"{sf.relative_to(root)}: description must be a JSON-quoted YAML string"
+                )
+            elif "<" in description or ">" in description:
                 errors.append(
                     f"{sf.relative_to(root)}: frontmatter description contains '<' or '>'"
                 )
-        name_m = re.search(r"^name:\s*([a-z0-9-]+)\s*$", text, re.M)
+        name_m = re.search(r"^name:\s*([a-z0-9-]+)\s*$", fm_body, re.MULTILINE)
         if not name_m or name_m.group(1) != sf.parent.name:
             errors.append(
                 f"{sf.relative_to(root)}: name mismatch for '{sf.parent.name}'"
             )
-        if not re.search(r"^version:\s*\d+\.\d+\.\d+\s*$", text, re.M):
+        if not re.search(
+            r"^(?:version:|metadata:\s*\n  version:)\s*\d+\.\d+\.\d+\s*$",
+            fm_body,
+            re.MULTILINE,
+        ):
             errors.append(f"{sf.relative_to(root)}: missing semver version")
         oai = sf.parent / "agents" / "openai.yaml"
         if not oai.is_file():
@@ -215,7 +277,7 @@ def check_all(root: Path, profiles: HostProfiles) -> int:
             sd = re.search(
                 r'^\s*short_description:\s*"([^"]*)"\s*$',
                 oai.read_text(encoding="utf-8"),
-                re.M,
+                re.MULTILINE,
             )
             if not sd or not (25 <= len(sd.group(1)) <= 64):
                 got = len(sd.group(1)) if sd else 0
@@ -264,8 +326,7 @@ def check_all(root: Path, profiles: HostProfiles) -> int:
         elif sp.suffix == ".sh":
             res = subprocess.run(
                 ["bash", "-n", str(sp)],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
+                capture_output=True,
                 text=True,
                 check=False,
             )
@@ -275,11 +336,23 @@ def check_all(root: Path, profiles: HostProfiles) -> int:
     check_external_pins(profiles, errors)
 
     extra_checked = 0
+    active_hosts = installed_hosts(profiles)
+    if not pool.is_dir():
+        errors.append(f"managed skills pool is missing: {pool}")
     if pool.is_dir():
+        for wname in sorted(non_global_skills):
+            wentry = pool / wname
+            if wentry.exists() or wentry.is_symlink():
+                errors.append(
+                    f"pool: non-global skill '{wname}' still mounted globally in {pool}"
+                )
         configured_roots = {pool.resolve()}
-        for host, hspec in profiles["hosts"].items():
+        for host, hspec in active_hosts:
             hroot = Path(hspec["root"]).expanduser()
-            if not hroot.is_dir() and not hroot.parent.is_dir():
+            if not hroot.is_dir():
+                errors.append(
+                    f"{host}: declared installed host skill root is missing: {hroot}"
+                )
                 continue
             configured_roots.add(hroot.resolve())
             ignore = set(hspec.get("ignore", []))
@@ -287,14 +360,20 @@ def check_all(root: Path, profiles: HostProfiles) -> int:
                 errors.append(f"{host}: _shared/contract.md unreachable in {hroot}")
             if not (hroot / "_shared" / "web-frontend.md").is_file():
                 errors.append(f"{host}: _shared/web-frontend.md unreachable in {hroot}")
-            for name in sorted(expected):
+            for wname in sorted(non_global_skills):
+                wentry = hroot / wname
+                if wentry.exists() or wentry.is_symlink():
+                    errors.append(
+                        f"{host}: non-global skill '{wname}' still mounted globally in {hroot}"
+                    )
+            for name in sorted(global_skills):
                 sdir = hroot / name
                 if not (sdir / "SKILL.md").is_file():
                     errors.append(f"{host}: missing installed skill '{name}'")
                     continue
                 if hspec.get("mode") == "inline_bundle":
                     expected_bundle = build_inline_bundle(
-                        root, root / "skills" / name, name, expected
+                        root, root / "skills" / name, name, expected_repo_skills
                     )
                     actual_bundle = (sdir / "SKILL.md").read_text(encoding="utf-8")
                     if actual_bundle != expected_bundle:
@@ -314,39 +393,65 @@ def check_all(root: Path, profiles: HostProfiles) -> int:
                     for p in hroot.iterdir()
                     if not p.name.startswith(".")
                     and p.name not in ignore
-                    and (
-                        p.name.startswith("arc:") or (p.is_symlink() and not p.exists())
-                    )
+                    and (p.name in global_skills and p.is_symlink() and not p.exists())
                 ]
                 if retired:
                     errors.append(
                         f"{host}: retired or broken skills still mounted: {retired}"
                     )
 
-        for eroot in discover_linked_roots(pool, configured_roots):
-            extra_checked += 1
-            if not (eroot / "_shared" / "web-frontend.md").is_file():
-                errors.append(f"{eroot}: _shared/web-frontend.md unreachable")
-            for name in sorted(expected):
-                if not (eroot / name / "SKILL.md").is_file():
-                    errors.append(f"{eroot}: missing installed skill '{name}'")
-            retired = [
-                p.name
-                for p in eroot.iterdir()
-                if not p.name.startswith(".")
-                and (p.name.startswith("arc:") or (p.is_symlink() and not p.exists()))
-            ]
-            if retired:
-                errors.append(
-                    f"{eroot}: retired or broken skills still mounted: {retired}"
-                )
+        extra_checked = len(discover_linked_roots(pool, configured_roots))
+
+    for wname, ws_paths in sorted(workspace_skills_map.items()):
+        for ws_str in ws_paths:
+            ws_root = Path(ws_str).expanduser()
+            if not ws_root.is_dir():
+                continue
+            for label, ws_sroot, mode in workspace_host_targets(ws_root, active_hosts):
+                if not (ws_sroot / "_shared" / "contract.md").is_file():
+                    errors.append(
+                        f"workspace {ws_root} ({label}): _shared/contract.md unreachable in {ws_sroot}"
+                    )
+                sdir = ws_sroot / wname
+                if not (sdir / "SKILL.md").is_file():
+                    errors.append(
+                        f"workspace {ws_root} ({label}): missing mounted skill '{wname}'"
+                    )
+                    continue
+                if mode == "inline_bundle":
+                    expected_bundle = build_inline_bundle(
+                        root, root / "skills" / wname, wname, expected_repo_skills
+                    )
+                    actual_bundle = (sdir / "SKILL.md").read_text(encoding="utf-8")
+                    if actual_bundle != expected_bundle:
+                        errors.append(
+                            f"workspace {ws_root} ({label})/{wname}: inline_bundle SKILL.md out of sync with repository (run scripts/sync.sh)"
+                        )
+                for rel_ref in set(
+                    LINK_RE.findall((sdir / "SKILL.md").read_text(encoding="utf-8"))
+                ):
+                    if not check_ref(root, ws_sroot, sdir, rel_ref):
+                        errors.append(
+                            f"workspace {ws_root} ({label})/{wname}: broken mounted path '{rel_ref}'"
+                        )
+
+    if catalog_skills_map:
+        catalog_dir = Path(
+            profiles.get("catalog_root", "~/.agents/catalog")
+        ).expanduser()
+        for cname, ctarget_str in sorted(catalog_skills_map.items()):
+            ctarget = Path(ctarget_str).expanduser()
+            if (ctarget / "SKILL.md").is_file() and not (
+                catalog_dir / cname / "SKILL.md"
+            ).is_file():
+                errors.append(f"catalog: missing skill '{cname}' in {catalog_dir}")
 
     if errors:
         print("\n".join(f"FAIL: {e}" for e in errors), file=sys.stderr)
         return 1
     print(
-        f"OK: validated 6 lean skills, openai.yaml bounds, {len(SHARED_DOCS)} shared stack specs, "
-        f"{len(MANAGED_SCRIPTS)} scripts, host mounts, and {extra_checked} linked agent roots."
+        f"OK: validated {len(expected_repo_skills)} lean skills, openai.yaml bounds, {len(SHARED_DOCS)} shared stack specs, "
+        f"{len(MANAGED_SCRIPTS)} scripts, installed host mounts; {extra_checked} unmanaged roots left unchanged."
     )
     return 0
 
@@ -358,38 +463,78 @@ def sync_all(root: Path, profiles: HostProfiles, prune_extra: bool) -> int:
     bin_dir.mkdir(parents=True, exist_ok=True)
 
     stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
-    backup_root = Path.home() / ".agents" / f"skills-backup-{stamp}-{os.getpid()}"
+    backup_base = Path.home() / ".agents" / f"skills-backup-{stamp}-{os.getpid()}"
+    backup_root = backup_base
+    backup_index = 1
+    while True:
+        try:
+            backup_root.mkdir(mode=0o700, parents=True)
+            break
+        except FileExistsError:
+            backup_root = backup_base.with_name(f"{backup_base.name}.{backup_index}")
+            backup_index += 1
+    archived = False
 
-    managed = set(profiles["skills"])
+    managed_global = set(profiles["skills"])
+    workspace_skills_map = profiles.get("workspace_skills", {})
+    workspace_skill_names = set(workspace_skills_map.keys())
+    all_repo_skills = managed_global | workspace_skill_names
+    workspace_only = workspace_skill_names - managed_global
     allowed_ext = set(profiles.get("allowed_external", []))
-    keep_in_pool = managed | allowed_ext | {"_shared"}
+    catalog_skills_map = profiles.get("catalog_skills", {})
+    catalog_only = set(catalog_skills_map.keys()) - managed_global - allowed_ext
+    non_global_skills = workspace_only | catalog_only
+    keep_in_pool = managed_global | allowed_ext | {"_shared"}
 
     def move_to_backup(entry: Path, bucket: str) -> None:
+        nonlocal archived
         dest = backup_root / bucket
         dest.mkdir(parents=True, exist_ok=True)
         target = dest / entry.name
-        if target.exists():
-            if target.is_dir() and not target.is_symlink():
-                shutil.rmtree(target)
-            else:
-                target.unlink()
-        shutil.move(str(entry), str(target))
+        index = 1
+        while target.exists() or target.is_symlink():
+            target = dest / f"{entry.name}.{index}"
+            index += 1
+        source = entry.lstat()
+        flags = ["-n", "-h"] if sys.platform == "darwin" else ["-n", "-T"]
+        result = subprocess.run(
+            ["/bin/mv", *flags, str(entry), str(target)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if result.returncode != 0:
+            print(f"Backup failed; recover original at {entry}; candidate {target}")
+            raise OSError(result.stderr.strip() or "backup move failed")
+        if entry.exists() or entry.is_symlink():
+            print(
+                f"Backup collision; recover original at {entry}; existing backup {target}"
+            )
+            raise FileExistsError(f"backup destination appeared concurrently: {target}")
+        saved = target.lstat()
+        if (saved.st_dev, saved.st_ino) != (source.st_dev, source.st_ino):
+            recovery = target / entry.name if target.is_dir() else target
+            print(f"Backup destination changed; recover original at {recovery}")
+            raise FileExistsError(f"backup object changed during move: {target}")
+        archived = True
+        print(f"Preserved original at {target}")
 
     def force_symlink(src: Path, dst: Path) -> None:
-        if dst.is_symlink() or dst.is_file():
-            dst.unlink()
-        elif dst.is_dir():
+        if dst.is_symlink() and dst.resolve() == src.resolve():
+            return
+        if dst.exists() or dst.is_symlink():
             move_to_backup(dst, "replaced")
         dst.symlink_to(src)
 
     def should_archive(
         entry: Path, allowed: set[str], stale_ext: set[str] | None = None
     ) -> bool:
-        if entry.name.startswith("arc:") or (entry.is_symlink() and not entry.exists()):
-            return True
-        if stale_ext and entry.name in stale_ext:
-            return True
-        return prune_extra and entry.name not in allowed
+        return prune_extra and (
+            entry.name not in allowed
+            or entry.name.startswith("arc:")
+            or (entry.is_symlink() and not entry.exists())
+            or bool(stale_ext and entry.name in stale_ext)
+        )
 
     # 1. Link declared external targets if present on disk
     for ext_name, ext_path_str in profiles.get("external_targets", {}).items():
@@ -401,14 +546,14 @@ def sync_all(root: Path, profiles: HostProfiles, prune_extra: bool) -> int:
         ):
             force_symlink(ext_path, pool / ext_name)
 
-    # 2. Archive retired skills (or unlisted extras when --prune-extra is set)
+    # 2. Archive non-global skills moved out of global pool (and unlisted extras on --prune-extra)
     for entry in sorted(pool.iterdir()):
         if entry.name.startswith("."):
             continue
-        if should_archive(entry, keep_in_pool):
+        if entry.name in non_global_skills or should_archive(entry, keep_in_pool):
             move_to_backup(entry, "pool")
 
-    # 3. Link _shared and the 6 core skills into ~/.agents/skills
+    # 3. Link _shared and the global core skills into ~/.agents/skills
     force_symlink(root / "skills" / "_shared", pool / "_shared")
     for name in profiles["skills"]:
         force_symlink(root / "skills" / name, pool / name)
@@ -421,11 +566,10 @@ def sync_all(root: Path, profiles: HostProfiles, prune_extra: bool) -> int:
 
     # 4. Sync configured hosts cleanly
     configured_roots = {pool.resolve()}
+    active_hosts = installed_hosts(profiles)
     synced_hosts: list[str] = []
-    for host, hspec in profiles["hosts"].items():
+    for host, hspec in active_hosts:
         hroot = Path(hspec["root"]).expanduser()
-        if (host == "gemini" or hspec.get("optional")) and not hroot.parent.is_dir():
-            continue
         hroot.mkdir(parents=True, exist_ok=True)
         configured_roots.add(hroot.resolve())
         synced_hosts.append(host)
@@ -434,7 +578,9 @@ def sync_all(root: Path, profiles: HostProfiles, prune_extra: bool) -> int:
         for entry in sorted(hroot.iterdir()):
             if entry.name.startswith(".") or entry.name in ignore:
                 continue
-            if should_archive(entry, set(all_active) | {"_shared"}, stale_ext):
+            if entry.name in non_global_skills or should_archive(
+                entry, set(all_active) | {"_shared"}, stale_ext
+            ):
                 move_to_backup(entry, host)
 
         force_symlink(pool / "_shared", hroot / "_shared")
@@ -443,13 +589,16 @@ def sync_all(root: Path, profiles: HostProfiles, prune_extra: bool) -> int:
             for name in all_active:
                 src_dir = pool / name
                 dest_dir = hroot / name
-                if dest_dir.is_symlink():
-                    dest_dir.unlink()
-                elif dest_dir.is_dir():
-                    shutil.rmtree(dest_dir)
+                if name not in managed_global and (
+                    dest_dir.exists() or dest_dir.is_symlink()
+                ):
+                    continue
+                bundle = build_inline_bundle(root, src_dir, name, all_repo_skills)
+                if dest_dir.exists() or dest_dir.is_symlink():
+                    move_to_backup(dest_dir, host)
                 dest_dir.mkdir(parents=True, exist_ok=True)
                 (dest_dir / "SKILL.md").write_text(
-                    build_inline_bundle(root, src_dir, name, managed),
+                    bundle,
                     encoding="utf-8",
                 )
                 for sub in ("scripts", "references", "agents"):
@@ -457,30 +606,70 @@ def sync_all(root: Path, profiles: HostProfiles, prune_extra: bool) -> int:
                         force_symlink(src_dir / sub, dest_dir / sub)
         else:
             for name in all_active:
-                force_symlink(pool / name, hroot / name)
+                dest_dir = hroot / name
+                if name not in managed_global and (
+                    dest_dir.exists() or dest_dir.is_symlink()
+                ):
+                    continue
+                force_symlink(pool / name, dest_dir)
 
-    # 5. Sync all other existing local agent skill roots already linked to pool/_shared
-    home = Path.home()
-    extra_synced = 0
-    for eroot in discover_linked_roots(pool, configured_roots):
-        extra_synced += 1
-        bucket = eroot.relative_to(home).as_posix().replace("/", "_")
-        for entry in sorted(eroot.iterdir()):
-            if entry.name.startswith("."):
+    # 4b. Sync workspace-scoped skills strictly into their declared workspace roots
+    workspace_mounts: list[str] = []
+    for wname, ws_paths in sorted(workspace_skills_map.items()):
+        src_dir = root / "skills" / wname
+        for ws_str in ws_paths:
+            ws_root = Path(ws_str).expanduser()
+            if not ws_root.is_dir():
                 continue
-            if should_archive(entry, set(all_active) | {"_shared"}, stale_ext):
-                move_to_backup(entry, bucket)
-        force_symlink(pool / "_shared", eroot / "_shared")
-        for name in all_active:
-            force_symlink(pool / name, eroot / name)
+            workspace_mounts.append(f"{wname}->{ws_root}")
+            ws_bucket_prefix = f"ws_{ws_root.name}"
+            for label, ws_sroot, mode in workspace_host_targets(ws_root, active_hosts):
+                ws_sroot.mkdir(parents=True, exist_ok=True)
+                force_symlink(root / "skills" / "_shared", ws_sroot / "_shared")
+                dest_dir = ws_sroot / wname
+                if mode == "inline_bundle":
+                    bundle = build_inline_bundle(root, src_dir, wname, all_repo_skills)
+                    if dest_dir.exists() or dest_dir.is_symlink():
+                        move_to_backup(dest_dir, f"{ws_bucket_prefix}_{label}")
+                    dest_dir.mkdir(parents=True, exist_ok=True)
+                    (dest_dir / "SKILL.md").write_text(bundle, encoding="utf-8")
+                    for sub in ("scripts", "references", "agents"):
+                        if (src_dir / sub).is_dir():
+                            force_symlink(src_dir / sub, dest_dir / sub)
+                else:
+                    force_symlink(src_dir, dest_dir)
+
+    # 4c. Link on-demand catalog skills (not globally auto-discovered; opt-in per project via .agents/skills.json)
+    catalog_linked: list[str] = []
+    if catalog_skills_map:
+        catalog_dir = Path(
+            profiles.get("catalog_root", "~/.agents/catalog")
+        ).expanduser()
+        catalog_dir.mkdir(parents=True, exist_ok=True)
+        for cname, ctarget_str in sorted(catalog_skills_map.items()):
+            ctarget = Path(ctarget_str).expanduser()
+            if (ctarget / "SKILL.md").is_file():
+                force_symlink(ctarget, catalog_dir / cname)
+                catalog_linked.append(cname)
+
+    # Existing third-party links inherit pool updates without recreating their host directories.
+    unmanaged = len(discover_linked_roots(pool, configured_roots))
 
     force_symlink(root / "scripts" / "arc-wave.py", bin_dir / "arc-wave")
-    print(
-        f"Synced 6 core skills + {len(active_ext)} external tool skills "
-        f"({', '.join(active_ext) or 'none'}) across {len(synced_hosts)} configured hosts "
-        f"({', '.join(synced_hosts)}) and {extra_synced} additional linked agent roots."
+    ws_summary = (
+        f", workspace-scoped ({', '.join(workspace_mounts)})"
+        if workspace_mounts
+        else ""
     )
-    if backup_root.exists():
+    cat_summary = (
+        f", on-demand catalog ({', '.join(catalog_linked)})" if catalog_linked else ""
+    )
+    print(
+        f"Synced {len(profiles['skills'])} global core skills + {len(active_ext)} external tool skills "
+        f"({', '.join(active_ext) or 'none'}) across {len(synced_hosts)} configured hosts "
+        f"({', '.join(synced_hosts)}){ws_summary}{cat_summary}; {unmanaged} unmanaged roots left unchanged."
+    )
+    if archived:
         print(f"Archived retired/extra skills safely to {backup_root}")
     return check_all(root, profiles)
 

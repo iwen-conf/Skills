@@ -159,16 +159,16 @@ func auditRepoTestQuality(repoRoot string) (*TestQualityAuditReport, error) {
 // 无
 func auditGoTestFile(rel string, lines []string, rep *TestQualityAuditReport) {
 	// 1. 扫描每个 TestXxx(t *testing.T) 函数体并验证是否使用测试句柄或存在首行无条件Skip
+	codeLines := auditCodeLines(lines, false)
 	for i := 0; i < len(lines); i++ {
-		m := reAuditGoTestFunc.FindStringSubmatch(strings.TrimSpace(lines[i]))
+		m := reAuditGoTestFunc.FindStringSubmatch(strings.TrimSpace(codeLines[i]))
 		if m == nil || m[1] == "TestMain" {
 			continue
 		}
 		fnName, param := m[1], m[2]
 		rep.TestFuncsAudited++
-		end := findEndBrace(lines, i)
-		bodyLines := lines[i+1 : min(end+1, len(lines))]
-		body := strings.Join(bodyLines, "\n")
+		end := findEndBrace(codeLines, i)
+		bodyLines := codeLines[i+1 : min(end+1, len(lines))]
 
 		// 检查函数体是否实际调用了测试句柄 t 或断言/panic（排除未使用参数 _）
 		usesT := false
@@ -217,7 +217,6 @@ func auditGoTestFile(rel string, lines []string, rep *TestQualityAuditReport) {
 			}
 			break
 		}
-		_ = body
 		i = end
 	}
 }
@@ -317,7 +316,8 @@ func auditPythonTestFile(rel string, lines []string, rep *TestQualityAuditReport
 // 无
 func auditTSTestFile(rel string, lines []string, rep *TestQualityAuditReport) {
 	// 1. 先检查全局 .only 遗留与恒真 expect(true).toBe(true)
-	for i, line := range lines {
+	codeLines := auditCodeLines(lines, true)
+	for i, line := range codeLines {
 		trimmed := strings.TrimSpace(line)
 		if strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "*") {
 			continue
@@ -347,13 +347,13 @@ func auditTSTestFile(rel string, lines []string, rep *TestQualityAuditReport) {
 	// 2. 扫描每个 it(...)/test(...) 块确认存在有效断言或属性校验
 	for i := 0; i < len(lines); i++ {
 		m := reAuditTSTestCall.FindStringSubmatch(lines[i])
-		if m == nil {
+		if m == nil || strings.TrimSpace(codeLines[i]) == "" {
 			continue
 		}
 		caseName := m[1]
 		rep.TestFuncsAudited++
-		end := findEndBrace(lines, i)
-		block := strings.Join(lines[i:min(end+1, len(lines))], "\n")
+		end := findEndBrace(codeLines, i)
+		block := strings.Join(codeLines[i:min(end+1, len(lines))], "\n")
 		if !strings.Contains(block, "expect(") && !strings.Contains(block, "assert") &&
 			!strings.Contains(block, "fc.assert") && !strings.Contains(block, "toThrow") &&
 			!strings.Contains(block, "AxeBuilder") && !strings.Contains(block, "verify") {
@@ -368,6 +368,75 @@ func auditTSTestFile(rel string, lines []string, rep *TestQualityAuditReport) {
 		}
 		i = end
 	}
+}
+
+// auditCodeLines 隐去注释和字面量，保留真实代码位置供括号与断言检查共用。
+// 请求体
+// lines 原始代码行
+// regexLiterals 是否识别 JavaScript 正则字面量
+// 响应体
+// codeLines 行号不变的代码行
+func auditCodeLines(lines []string, regexLiterals bool) []string {
+	// 1. 按词法边界跳过非代码，避免其中的括号或断言文本改变审计结果。
+	source := []byte(strings.Join(lines, "\n"))
+	code := append([]byte(nil), source...)
+	previous := byte(0)
+	for i := 0; i < len(source); i++ {
+		start := i
+		ch := source[i]
+		switch {
+		case ch == '/' && i+1 < len(source) && source[i+1] == '/':
+			for i < len(source) && source[i] != '\n' {
+				i++
+			}
+		case ch == '/' && i+1 < len(source) && source[i+1] == '*':
+			i += 2
+			for i < len(source) && !(source[i-1] == '*' && source[i] == '/') {
+				i++
+			}
+		case ch == '\'' || ch == '"' || ch == '`':
+			// shortcut: 模板插值按字面量处理；需要审计插值内部断言时改用 TS 解析器。
+			i++
+			for i < len(source) && source[i] != ch {
+				if source[i] == '\\' && (ch != '`' || regexLiterals) {
+					i++
+				}
+				i++
+			}
+		case ch == '/' && regexLiterals && (previous == 0 || strings.ContainsRune("=(:,[!&|?{};", rune(previous))):
+			i++
+			inClass := false
+			for i < len(source) {
+				if source[i] == '\\' {
+					i += 2
+					continue
+				}
+				if source[i] == '/' && !inClass {
+					break
+				}
+				if source[i] == '[' {
+					inClass = true
+				} else if source[i] == ']' {
+					inClass = false
+				}
+				i++
+			}
+		default:
+			if ch != ' ' && ch != '\t' && ch != '\r' && ch != '\n' {
+				previous = ch
+			}
+			continue
+		}
+		for j := start; j <= i && j < len(code); j++ {
+			if code[j] != '\n' {
+				code[j] = ' '
+			}
+		}
+		if ch != '/' || (start+1 < len(source) && source[start+1] != '/' && source[start+1] != '*') {
+			previous = 'v'
+		}
+	}
+	return strings.Split(string(code), "\n")
 }
 
 // auditRustTestFile 审计 Rust 测试文件中的恒真断言与零断言 #[test] 函数

@@ -349,6 +349,8 @@ type RepoCodeProfile struct {
 	Languages []string `yaml:"languages" json:"languages"`
 	// Manifests 检测到的工程清单与锁文件相对路径
 	Manifests []string `yaml:"manifests" json:"manifests"`
+	// GoModuleDirs 检测到的全部Go子模块所在相对目录列表
+	GoModuleDirs []string `yaml:"go_module_dirs,omitempty" json:"go_module_dirs,omitempty"`
 	// SourceFileCounts 按语言统计的生产源码文件数量
 	SourceFileCounts map[string]int `yaml:"source_file_counts" json:"source_file_counts"`
 	// TestFileCounts 按语言统计的测试文件数量

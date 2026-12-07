@@ -22,10 +22,10 @@ Evaluate every design document / RFC / contract / state model against these 6 ch
 
 | # | Design Check | Failure Signal ("屎上雕花") | Required Evidence / Action |
 |---|---|---|---|
-| 1 | **Premise & Direction (`大方向校验`)** | Patching around a broken upstream schema/boundary; solving a hypothetical requirement instead of the stated user pain. | State the **single most fragile assumption** (`assumes X; if X fails, Y`). Challenge the premise before tuning details. |
-| 2 | **50%-Deletion & Reuse Test (`砍半与复用`)** | Inventing new services/queues/wrappers when existing repo modules or stdlib already cover it. | Run `arc idx skeleton` / `arc idx search --prod-only`; ask what happens if 50% of the proposed layers/tables/endpoints are deleted. |
+| 1 | **Premise & Direction (`大方向校验`)** | Patching around a broken upstream schema/boundary; solving a hypothetical requirement instead of the stated user pain. | Check **目标 / 允许变化 / 必须保留 / 验收** and latest effective decisions (`contract.md` §0). State the **single most fragile assumption** (`assumes X; if X fails, Y`). Challenge the premise before tuning details. |
+| 2 | **Minimal Proposal & Reuse (`最小方案与复用`)** | Inventing new services/queues/wrappers when existing repo modules or stdlib already cover it. | Run `arc idx skeleton` / `arc idx search --prod-only`; remove unnecessary proposed layers while retaining the required outcome. This is not a deletion quota or authority to retire existing features, tables, endpoints, tests or domain references. |
 | 3 | **State, Timeout & Concurrency Closure (`状态与并发闭环`)** | Happy-path-only sequence diagram; ignores duplicate submit, out-of-order webhook, partial write, retry storm, or crash mid-cascade. | For stateful/ledger/async designs, require `<domain>.closure.yaml` (`~/.agents/skills/arc-plan/scripts/check_closure.py`) and/or TLA+/Quint invariants before coding. |
-| 4 | **Single Source of Truth (`单一事实源`)** | Derived status/price/count stored in two places without an authoritative owner; FE/BE contract mismatch. | Pin exact source-of-truth owner (table/column/contract) and delete redundant synced copies. |
+| 4 | **Single Source of Truth (`单一事实源`)** | Derived status/price/count stored in two places without an authoritative owner; FE/BE contract mismatch. | Pin exact source-of-truth owner (table/column/contract); migrate readers/writers and verify behavior before removing a redundant copy under the task's authorization. |
 | 5 | **Early Security & Cost/FinOps Traps (`安全与成本前置排雷`)** | Client-trusted price/role, missing tenant isolation, unbounded LLM/agent loops, N+1 queries, unpaginated exports, or aggressive polling baked into the design. | Flag upfront against `appsec-and-review.md` §§3 & 5; fix in the architecture before a single line of code is written. |
 | 6 | **Observable Acceptance Criteria (`可实跑验收标准`)** | Vague goals ("works smoothly", "handles errors") that cannot be run and proved in `accept`. | Require concrete user journeys, expected UI/API/DB state transitions, and negative/boundary scenarios testable in a real local environment. |
 
@@ -40,16 +40,17 @@ Write findings under `.arc/artifacts/<slug>/design-review.md` (or return directl
 ## 2. Sub-Mode `accept` — Clean-Context Live Acceptance SOP (`开发后新会话真机实跑验收`)
 
 ### Step 0: Clean-Context Init, Server Boot & PID Cleanup Guard
-1. **Clean Context & Spec-First**: Start from a fresh session (ideally a different model family than the `arc-code` author). Read ONLY the **feature description, PRD, design docs, frozen contracts, and acceptance criteria** first — never read the implementation diff before running live acceptance.
+1. **Clean Context & Spec-First**: Start from a fresh session (ideally a different model family than the `arc-code` author). Read ONLY the **original request, latest effective user decisions, feature description, PRD/design, frozen contracts, preserved behaviors and acceptance criteria** first — never read the implementation diff before running live acceptance. For an Agent/skill behavior evaluation, give the evaluated Agent the raw request, new skill and original temporary project, without the expected answer, suspected defect or solution diff; judge final files and actual calls independently. Include positive cases for explicitly authorized deletion and behavior-preserving migration, so protection does not become repeated permission requests.
 2. **Initialize Evidence Bundle First**:
    ```bash
    python3 ~/.agents/skills/arc-audit/scripts/acceptance_bundle.py init \
      --repo . --task-slug <slug> --surface web|desktop|mobile|api|cli \
      --url "<local_url_or_cmd>" --repair-mode readonly|authorized
    ```
-   This creates `.arc/artifacts/<slug>/acceptance/{screenshots,recordings,logs}/`, records `started_epoch` in `session-meta.json` (blocking stale screenshots), and scaffolds `acceptance-report.md` with `NOT_RUN` SOP rows.
-3. **Local Environment Boot, Isolation & Cleanup**:
-   - Check if target port is already listening; if you boot a local dev server/backend, isolate test data (dedicated test account/SQLite/schema), redirect stdout/stderr to `.arc/artifacts/<slug>/acceptance/logs/server.log`, record its PID, and **terminate the spawned PID** when acceptance finishes (`Process Cleanup: CLEAN`, or `ATTACHED_EXISTING` if attaching to a user-started process).
+   This creates `.arc/artifacts/<slug>/acceptance/{screenshots,recordings,logs}/`, records `started_epoch` and any registered `arc testenv` environments/actors/seeds from `.arc/arc.db` in `session-meta.json` (blocking stale screenshots and unverified throwaway accounts), and scaffolds `acceptance-report.md` with `NOT_RUN` SOP rows plus a `Registered Test Environment, Accounts & Seed Data` table.
+3. **Local Environment Boot, Registered Baseline Reuse & Cleanup**:
+   - **Clean prompt context != amnesia of test accounts/data**: Keep the implementation code diff out of initial context so acceptance stays black-box, **while strictly reusing registered `arc testenv` role accounts, `0600` credentials (`arc testenv login` / `arc testenv exec`), and verified non-empty TursoDB seed data** rather than bootstrapping a blank 0-byte DB or registering throwaway dummy accounts every session. For destructive delete/reset scenarios, clone the verified TursoDB baseline into an isolated shard (`ISOLATED_CLONE_FROM_BASELINE`) instead of wiping the shared baseline; otherwise record `Test Account & Seed Reuse: REUSED_REGISTERED`.
+   - Check if target port is already listening; if you boot a local dev server/backend, point it at the registered TursoDB baseline (or its cloned shard), redirect stdout/stderr to `.arc/artifacts/<slug>/acceptance/logs/server.log`, record its PID, and **terminate the spawned PID** when acceptance finishes (`Process Cleanup: CLEAN`, or `ATTACHED_EXISTING` if attaching to a user-started process).
    - Run `python3 ~/.agents/skills/arc-audit/scripts/cost-and-risk-scan.py . --diff --task-slug <slug>` in parallel to determine whether any `sec-cost` sub-audits are also required.
 
 ### Step 1: Mandatory Per-Surface Live Execution Checklists
@@ -57,7 +58,7 @@ Write findings under `.arc/artifacts/<slug>/design-review.md` (or return directl
 Never stop after a single happy-path click. Execute every applicable step for the target surface and save real PNG/JPEG/WebP screenshots or logs under `.arc/artifacts/<slug>/acceptance/`:
 
 #### A. Web Frontend / Full-Stack (`agent-browser` preferred CLI, `chrome-devtools` MCP, or Playwright)
-1. **Core User Journey (`01-happy-path.png`)**: Navigate real local URL, interact through real controls (no mocked APIs), verify visible UI outcome, and capture screenshot.
+1. **Core User Journey (`01-happy-path.png`)**: Navigate real local URL, interact through real controls (no mocked APIs), verify visible UI outcome, confirm zero raw developer tokens (`CreateDeviceRequest`, probe IDs, raw debug keys) in user copy and no optimistic switch/toggle state contradicting backend status, and capture screenshot.
 2. **Hard Reload Persistence (`02-after-reload.png`)**: Trigger real browser reload (`F5` / `page.reload()`) and verify newly created/mutated state survives reload from backend/DB rather than vanishing from client memory.
 3. **Boundary, Validation & Rapid-Click Idempotency (`03-boundary-check.png`)**: Test empty/invalid/oversized input and rapid double-click on mutating CTA -> confirm clear error feedback and zero duplicate records.
 4. **Zero Silent Runtime Errors (`logs/browser-console-network.log`)**: Inspect Console `error` / uncaught `pageerror` and Network `>= 400` responses; record exact counts (must be `0` unexpected errors).
@@ -71,10 +72,11 @@ Never stop after a single happy-path click. Execute every applicable step for th
 1. **Real Device/Emulator Journey (`01-mobile-flow.png`)**: Drive real taps, scroll, navigation, and form inputs with live screenshots and logcat/crash checks.
 2. **Background Resume & Rotation (`02-mobile-resume.png`)**: Background/resume app and verify state durability and safe-area layout.
 
-#### D. Backend API / CLI / Worker / DB
+#### D. Backend API / CLI / Worker / DB / Packaged Daemon Upgrades
 1. **Happy Path & Independent Readback (`logs/01-happy-readback.log`)**: Execute real HTTP/CLI calls against live local service/DB and independently query DB rows/files/outbox to confirm persistence.
 2. **Invalid Input & AuthZ Rejection (`logs/02-negative-authz.log`)**: Verify `4xx` validation errors and `401/403` cross-tenant/unprivileged rejections produce zero unintended DB mutations.
 3. **Duplicate / Idempotent Replay (`logs/03-idempotency.log`)**: Replay mutating calls with identical payload/idempotency key and confirm single logical effect.
+4. **4-Layer Daemon Proof & 3-Way Payload Parity (`logs/04-payload-daemon-parity.log`, mandatory for services/APK/LPK/firmware/installer upgrades)**: Never accept `systemctl is-active`, `ps`, or `exit 0` alone as business acceptance. Verify all four layers separately: (a) **3-Way Payload Hash Parity** (`source script/binary SHA256 == archive/APK/LPK inner payload SHA256 == installed target SHA256`, marking unreachable target hardware `BLOCKED`), (b) **Storage Health** (`PRAGMA quick_check` + WAL & non-empty table readback on runtime DB), (c) **Real Business IO/Query Readback** (non-idle business flow), and (d) **UI/Peripheral/Endpoint Reachability** (or explicit `BLOCKED` on headless SSH).
 
 ### Step 2: Mandatory Anti-Fake Evidence Gate (`acceptance_bundle.py check`)
 
@@ -85,7 +87,7 @@ python3 ~/.agents/skills/arc-audit/scripts/acceptance_bundle.py check --repo . -
 (Pass `--allow-non-pass` when verifying the evidence structure of an honest `FAIL` or `BLOCKED` report.)
 The validator rejects:
 - `OVERALL_VERDICT: PENDING` or any `NOT_RUN` / `FAIL` / `BLOCKED` row inside a `PASS` report;
-- `Process Cleanup: PENDING` (unaccounted background servers);
+- `Process Cleanup: PENDING` (unaccounted background servers) or `Test Account & Seed Reuse: PENDING` when `.arc/arc.db` has registered `arc testenv` actors/seeds (`REUSED_REGISTERED` or `ISOLATED_CLONE_FROM_BASELINE` required for `PASS`);
 - Missing, 0-byte, non-image magic-byte, or stale (`mtime < started_epoch - 5s`) screenshots;
 - Visual `PASS` reports with `< 2` valid fresh screenshots, or Web `PASS` reports missing reload persistence, boundary/idempotency, or console/network error checks;
 - `FIXED` defects lacking both verified `before` and `after` evidence files.

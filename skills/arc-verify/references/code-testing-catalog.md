@@ -107,3 +107,27 @@ Custom stress, soak, differential, metamorphic, or benchmark harnesses can emit 
 ```
 
 Uninstalled tools, missing test harnesses, `--dry-run`, or `0 tests ran` always record `BLOCKED` with the missing prerequisite and install hint—never `PASS`. All historical `FAIL` receipts in `code_verify_results` remain immutable.
+
+---
+
+## 6. Historical Bug-to-Property Mining Playbook (`turn every bug we've ever fixed into a property test`)
+
+Turn past fixes from brittle single-input regressions into universal invariant nets across the entire input and action space:
+
+1. **Mine Real Bug Provenance (Zero Invented History)**:
+   - Extract real fix commits via `git log --no-merges --grep='fix\|bug\|regress\|panic\|race\|overflow\|cve\|修复\|报错\|回归' -i --oneline`, inspect `.arc/arc.db` historical `FAIL` receipts and `.arc/artifacts/` red records, and collect existing `TestBug*` / point-regression tests.
+   - Read `git show <sha>` to extract `(broken input space, violated invariant, root-cause mechanism)` at `file:line`, then resolve the live symbol via `arc idx symbol` / `arc idx search --prod-only` (follow moved capabilities to their current public entrypoint; skip only features explicitly retired with authorization).
+2. **Lift Point Fixes to Universal Property Families (`单点复现 -> 全域不变量`)**:
+
+| Historical Bug Archetype | Universal Property Law to Encode | Polyglot Harness (`#5 property` / `#24 model_based`) |
+|---|---|---|
+| Parser, codec, UTF-8, escaping, boundary slice/index panic | **Round-Trip & Total-Function Safety**: `decode(encode(x)) == x`; arbitrary/malformed inputs return typed errors with zero panic/UB/OOM | `proptest`, `rapid`, `hypothesis`, `fast-check` |
+| Money, fee split, tax/rounding, inventory, quota, keyset pagination | **Conservation & Monotonicity**: `sum(parts) == total`, `balance >= 0`, cursor pages cover the exact set with zero duplicates or gaps | `proptest`, `rapid`, `hypothesis`, `fast-check` |
+| Duplicate webhook/MQ, retry loop, outbox replay, cache refresh | **Idempotency & Commutativity**: `f(f(s, e), e) == f(s, e)`; valid reorderings/replays converge to identical persisted state | Stateful/sequence generators + TursoDB shard |
+| Fast-path optimization (`100x faster`), SQL rewrite, refactored rule | **Differential & Metamorphic Oracle**: `fast_path(x) == reference_model(x)`; tightening filter predicates strictly subsets output | `#9 differential` + `#10 metamorphic` + `#5 property` |
+| Multi-step status race, lock/lease expiry, AuthZ/tenant boundary | **Stateful Action-Sequence Machine**: random command sequences preserve state invariants & cross-tenant isolation at every step | `proptest-state-machine`, `rapid.StateMachine`, `RuleBasedStateMachine`, `fc.commands` |
+
+3. **Deterministic Seed Pinning, Anti-Mirror Gate & New-Bug Escalation**:
+   - **Pin every original historical bug input as a deterministic seed** (explicit regression corpus/table executed alongside random generation) so CI deterministically replays 100% of past bugs before shrinking random inputs.
+   - Audit every generated property against `~/.agents/skills/arc-verify/references/flaky-and-test-value.md` §3 (oracle must be an independent invariant/reference model — never calling the function under test against itself) and run `arc verify audit-tests` + `arc verify code run --repo . --technique property --format ai-md`.
+   - **Strict `arc-verify` Ownership Boundary**: If property shrinking uncovers a **new live defect in production code**, preserve the `FAIL` receipt and minimal shrunk counterexample in `.arc/arc.db` and deliver a scoped repair packet to `arc-code` — never narrow/clamp generators around broken inputs or edit production source inside `arc-verify`.

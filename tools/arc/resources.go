@@ -76,7 +76,7 @@ func resourceCommand(kind string, args []string) error {
 		if err != nil {
 			return err
 		}
-		defer db.Close()
+		defer func() { _ = closeArcDB(db) }()
 		switch kind {
 		case "task":
 			if completion != nil {

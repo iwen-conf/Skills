@@ -41,7 +41,8 @@ const usage = "arc %s — unified Arc CLI with local state database\n\n" +
 	"  arc verify completion <file>    Verify 100%% world/route/probe/ending completion\n" +
 	"  arc verify explain [flags]      Render 6-dimension Expected-vs-Actual audit ledger\n" +
 	"  arc verify snapshot [flags]     Export static HTML+JSON Storyline Workbench\n" +
-	"  arc db <status|init|migrate>     Explicit local database lifecycle\n" +
+	"  arc db <status|init|migrate>     Explicit local TursoDB lifecycle\n" +
+	"  arc testenv <init|actor|seed|status|login|exec> [flags]  Unified TursoDB test env, accounts & seeds\n" +
 	"  arc task <create|ensure|show|transition|complete> [flags]  Versioned task state\n" +
 	"  arc task <link-verify|verify-status> [flags]  Link and inspect verification obligations\n" +
 	"  arc file <update|show> --path FILE  Write or inspect file observation\n" +
@@ -181,7 +182,8 @@ func capabilities() capabilitiesResponse {
 		ArcDBActive:                active,
 		ArcDBSchemaVersion:         arcSchemaVersion,
 		ResourceCommands: []string{
-			"db", "file update", "file show", "task create", "task ensure", "task show",
+			"db", "testenv init", "testenv actor", "testenv seed", "testenv status", "testenv login", "testenv exec",
+			"file update", "file show", "task create", "task ensure", "task show",
 			"task transition", "task complete", "task link-verify", "task verify-status",
 			"change collect", "change show", "update", "sync reconcile", "event list",
 			"index flush", "policy state get", "policy state put", "policy state status", "policy state migrate",
@@ -219,11 +221,13 @@ func run(args []string) int {
 			}
 			return 0
 		}
-	case "db", "task", "file", "change", "update", "sync", "event", "policy":
+	case "db", "testenv", "task", "file", "change", "update", "sync", "event", "policy":
 		var err error
 		switch args[0] {
 		case "db":
 			err = dbCommand(args[1:])
+		case "testenv":
+			err = testenvCommand(args[1:])
 		case "sync":
 			err = syncCommand(args[1:])
 		case "event":

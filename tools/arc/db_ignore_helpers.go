@@ -19,9 +19,14 @@ var arcSchema = []string{
 	`CREATE TABLE IF NOT EXISTS arc_events (id TEXT PRIMARY KEY, aggregate TEXT NOT NULL, aggregate_id TEXT NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL, created TEXT NOT NULL)`,
 	`CREATE TABLE IF NOT EXISTS arc_outbox (event_id TEXT PRIMARY KEY, status TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0)`,
 	`CREATE TABLE IF NOT EXISTS arc_task_obligations (arc_task_id TEXT NOT NULL, graph TEXT NOT NULL, obligation_id TEXT NOT NULL, verify_task_id TEXT NOT NULL DEFAULT '', updated TEXT NOT NULL, PRIMARY KEY(arc_task_id,graph,obligation_id))`,
+	`CREATE TABLE IF NOT EXISTS arc_test_envs (env_id TEXT PRIMARY KEY, kind TEXT NOT NULL DEFAULT 'isolated', base_url TEXT NOT NULL DEFAULT '', db_engine TEXT NOT NULL DEFAULT 'turso', db_path TEXT NOT NULL DEFAULT '', seed_cmd TEXT NOT NULL DEFAULT '', health_cmd TEXT NOT NULL DEFAULT '', is_default INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL)`,
+	`CREATE TABLE IF NOT EXISTS arc_test_actors (actor_id TEXT PRIMARY KEY, env_id TEXT NOT NULL DEFAULT 'default', role TEXT NOT NULL, account TEXT NOT NULL, credential_key TEXT NOT NULL, login_url TEXT NOT NULL DEFAULT '', login_cmd TEXT NOT NULL DEFAULT '', token_json_path TEXT NOT NULL DEFAULT '', auth_header TEXT NOT NULL DEFAULT 'Authorization', auth_prefix TEXT NOT NULL DEFAULT 'Bearer ', updated_at TEXT NOT NULL)`,
+	`CREATE TABLE IF NOT EXISTS arc_seed_entities (entity_key TEXT PRIMARY KEY, env_id TEXT NOT NULL DEFAULT 'default', entity_kind TEXT NOT NULL, entity_id TEXT NOT NULL, owner_actor TEXT NOT NULL DEFAULT '', source_save_id TEXT NOT NULL DEFAULT '', metadata_json TEXT NOT NULL DEFAULT '{}', updated_at TEXT NOT NULL)`,
 	`CREATE INDEX IF NOT EXISTS arc_events_aggregate ON arc_events(aggregate,aggregate_id,created)`,
 	`CREATE INDEX IF NOT EXISTS arc_changes_task ON arc_changes(task,created)`,
 	`CREATE INDEX IF NOT EXISTS arc_task_obligations_verify ON arc_task_obligations(graph,obligation_id,verify_task_id)`,
+	`CREATE INDEX IF NOT EXISTS idx_arc_test_actors_env ON arc_test_actors(env_id, role)`,
+	`CREATE INDEX IF NOT EXISTS idx_arc_seed_entities_env ON arc_seed_entities(env_id, entity_kind)`,
 }
 
 // ensureLocalArcExclude 将生成的本地状态文件写入Git仓库私有info/exclude忽略列表
@@ -55,6 +60,7 @@ func ensureLocalArcExclude(root string) error {
 	}
 	marker := "# arc.db generated local state (managed by arc)\n"
 	wanted := []string{
+		"/.arc/.gitignore",
 		"/.arc/arc.db",
 		"/.arc/arc.db-*",
 		"/.arc/arc.db.*",
@@ -62,9 +68,12 @@ func ensureLocalArcExclude(root string) error {
 		"/.arc/arc.json.tmp",
 		"/.arc/arc.lock",
 		"/.arc/arc.lock.exclusive",
+		"/.arc/test-credentials.local.json",
+		"/.arc/sessions.local.json",
 		"/.arc/backups/",
 		"/.arc/artifacts/",
 		"/.arc/handoff/",
+		"/.arc/verify/",
 		"/.arc/verify/code/",
 	}
 	var missing []string
@@ -140,6 +149,9 @@ func ensureArcPrivateFiles(root string) error {
 		"arc.db-*",
 		"arc.json",
 		"arc.lock",
+		"test-credentials.local.json",
+		"sessions.local.json",
+		"*.local.json",
 		"backups/",
 		"policy/",
 		"artifacts/",
@@ -147,6 +159,8 @@ func ensureArcPrivateFiles(root string) error {
 		"verify/*.db",
 		"verify/*.db-*",
 		"verify/code/",
+		"verify/checkpoints/",
+		"verify/clones/",
 	}
 	var missing []string
 	for _, entry := range wanted {

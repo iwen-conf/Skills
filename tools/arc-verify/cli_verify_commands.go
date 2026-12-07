@@ -21,21 +21,27 @@ func cmdPlay(args []string) int {
 	blind := fl.Bool("blind", false, "enable blind-test mode with ARC_BLIND_MASK")
 	dryRun := fl.Bool("dry-run", false, "validate wiring without executing route commands")
 	repoDir := fl.String("repo", ".", "repository root")
-	engine := fl.String("engine", "", "override checkpoint engine: dir | sqlite | postgres")
+	engine := fl.String("engine", "", "override checkpoint engine: dir | turso | sqlite | postgres")
+	source := fl.String("source", "", "optional baseline TursoDB path override")
 	pgURL := fl.String("pg-url", "", "PostgreSQL URL when engine=postgres")
 	dbPath := fl.String("db", defaultVerifyDB, "ledger database path")
 	pos, err := parseInterleavedFlags(fl, args)
 	if err != nil || len(pos) < 1 {
-		fmt.Fprintln(os.Stderr, "usage: arc verify play <story.yaml> [--parallel] [--route ID] [--blind] [--db PATH]")
+		fmt.Fprintln(os.Stderr, "usage: arc verify play <story.yaml> [--parallel] [--route ID] [--blind] [--source DB] [--db PATH]")
 		return 2
 	}
+	visited := map[string]bool{}
+	fl.Visit(func(f *flag.Flag) {
+		visited[f.Name] = true
+	})
+	resolvedDB := resolveVerifyDBPath(*dbPath, *repoDir, visited["db"])
 	// 2. 加载故事线并打开验证账本执行路由推演
 	s, err := loadStoryline(pos[0])
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "arc verify play: %v\n", err)
 		return 1
 	}
-	ledger, err := openStoryLedger(*dbPath)
+	ledger, err := openStoryLedger(resolvedDB)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "arc verify play: %v\n", err)
 		return 1
@@ -48,6 +54,7 @@ func cmdPlay(args []string) int {
 		DryRun:      *dryRun,
 		RepoRoot:    *repoDir,
 		Engine:      *engine,
+		SourceDB:    *source,
 		PGURL:       *pgURL,
 	})
 	if err != nil {
@@ -79,13 +86,18 @@ func cmdCompletion(args []string) int {
 		fmt.Fprintln(os.Stderr, "usage: arc verify completion <story.yaml> [--world-scan] [--db PATH]")
 		return 2
 	}
+	visited := map[string]bool{}
+	fl.Visit(func(f *flag.Flag) {
+		visited[f.Name] = true
+	})
+	resolvedDB := resolveVerifyDBPath(*dbPath, *repoDir, visited["db"])
 	// 2. 加载故事线定义、账本及可选world-scan结果计算完成度
 	s, err := loadStoryline(pos[0])
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "arc verify completion: %v\n", err)
 		return 1
 	}
-	ledger, err := openStoryLedger(*dbPath)
+	ledger, err := openStoryLedger(resolvedDB)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "arc verify completion: %v\n", err)
 		return 1
@@ -136,6 +148,10 @@ func cmdExplain(args []string) int {
 	if _, err := parseInterleavedFlags(fl, args); err != nil {
 		return 2
 	}
+	visited := map[string]bool{}
+	fl.Visit(func(f *flag.Flag) {
+		visited[f.Name] = true
+	})
 	id := *storyID
 	if id == "" {
 		id = *graphID
@@ -145,7 +161,7 @@ func cmdExplain(args []string) int {
 		return 2
 	}
 	// 2. 从验证账本生成六维审计报告并输出
-	ledger, err := openStoryLedger(*dbPath)
+	ledger, err := openStoryLedger(resolveVerifyDBPath(*dbPath, ".", visited["db"]))
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "arc verify explain: %v\n", err)
 		return 1
@@ -177,6 +193,10 @@ func cmdGate(args []string) int {
 	if _, err := parseInterleavedFlags(fl, args); err != nil {
 		return 2
 	}
+	visited := map[string]bool{}
+	fl.Visit(func(f *flag.Flag) {
+		visited[f.Name] = true
+	})
 	id := *storyID
 	if id == "" {
 		id = *graphID
@@ -186,7 +206,7 @@ func cmdGate(args []string) int {
 		return 2
 	}
 	// 2. 加载账本内存储的故事线定义计算完成度
-	ledger, err := openStoryLedger(*dbPath)
+	ledger, err := openStoryLedger(resolveVerifyDBPath(*dbPath, ".", visited["db"]))
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "arc verify gate: %v\n", err)
 		return 1

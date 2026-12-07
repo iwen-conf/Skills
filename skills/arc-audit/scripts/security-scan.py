@@ -12,6 +12,7 @@ import sys
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlparse, urlunparse
 
 
@@ -299,7 +300,9 @@ def summarize_semgrep(path: Path) -> dict[str, object]:
             if not isinstance(result, dict):
                 continue
             total += 1
-            extra = result.get("extra") if isinstance(result.get("extra"), dict) else {}
+            extra = result.get("extra")
+            if not isinstance(extra, dict):
+                extra = {}
             add_severity(counts, extra.get("severity"))
     return {"finding_count": total, "severity_counts": counts}
 
@@ -360,7 +363,9 @@ def summarize_nuclei(path: Path) -> dict[str, object]:
         if not isinstance(row, dict):
             continue
         total += 1
-        info = row.get("info") if isinstance(row.get("info"), dict) else {}
+        info = row.get("info")
+        if not isinstance(info, dict):
+            info = {}
         add_severity(counts, info.get("severity"))
     return {"finding_count": total, "severity_counts": counts}
 
@@ -753,7 +758,7 @@ def markdown_table(headers: list[str], rows: list[list[object]]) -> str:
     return "\n".join(lines)
 
 
-def render_markdown(summary: dict[str, object], output_dir: Path) -> str:
+def render_markdown(summary: dict[str, Any], output_dir: Path) -> str:
     results = summary["results"]
     skipped = summary["skipped"]
     aggregate_data = summary["aggregate"]
@@ -824,7 +829,7 @@ def render_markdown(summary: dict[str, object], output_dir: Path) -> str:
     return "\n".join(report) + "\n"
 
 
-def render_html(summary: dict[str, object]) -> str:
+def render_html(summary: dict[str, Any]) -> str:
     results = summary["results"]
     skipped = summary["skipped"]
     aggregate_data = summary["aggregate"]
@@ -843,7 +848,13 @@ def render_html(summary: dict[str, object]) -> str:
         f"<td>{html.escape(str(item.get('exit_code', '')))}</td>"
         f"<td>{html.escape(str(item.get('finding_count', 0)))}</td>"
         f"<td><code>{html.escape(json.dumps(item.get('severity_counts', {}), ensure_ascii=False))}</code></td>"
-        f"<td>{('<a href="' + html.escape(str(item.get('raw')), quote=True) + '">raw</a>') if item.get('raw') else ''}</td>"
+        "<td>"
+        + (
+            '<a href="' + html.escape(str(item.get("raw")), quote=True) + '">raw</a>'
+            if item.get("raw")
+            else ""
+        )
+        + "</td>"
         "</tr>"
         for item in results
     )

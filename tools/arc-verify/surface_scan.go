@@ -84,7 +84,7 @@ func scanProjectSurface(repoRoot string) (*SurfaceScanResult, error) {
 			return nil
 		}
 		if d.IsDir() {
-			if path != absRoot && (wsIgnoreDirs[d.Name()] || strings.HasPrefix(d.Name(), ".")) {
+			if path != absRoot && (wsIgnoreDirs[d.Name()] || d.Name() == "archive" || strings.HasPrefix(d.Name(), ".")) {
 				return fs.SkipDir
 			}
 			return nil

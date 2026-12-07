@@ -271,7 +271,7 @@ func policyStateCommand(args []string) error {
 			if oErr != nil {
 				return oErr
 			}
-			defer db.Close()
+			defer func() { _ = closeArcDB(db) }()
 			doc, lErr := loadPolicyDocument(db)
 			if lErr != nil {
 				return lErr
@@ -306,7 +306,7 @@ func policyStateCommand(args []string) error {
 			if oErr != nil {
 				return oErr
 			}
-			defer db.Close()
+			defer func() { _ = closeArcDB(db) }()
 			ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 			defer cancel()
 			var next int64

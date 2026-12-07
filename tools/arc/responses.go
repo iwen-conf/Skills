@@ -70,6 +70,12 @@ type dbStatusResponse struct {
 	PendingEvents *int `json:"pending_events,omitempty"`
 	// GraphCount 当前存储验证图数量
 	GraphCount *int `json:"graph_count,omitempty"`
+	// TestEnvCount 已注册测试环境数量
+	TestEnvCount *int `json:"test_env_count,omitempty"`
+	// TestActorCount 已注册测试账号数量
+	TestActorCount *int `json:"test_actor_count,omitempty"`
+	// SeedEntityCount 已注册基准种子实体数量
+	SeedEntityCount *int `json:"seed_entity_count,omitempty"`
 	// PolicyStorage 策略状态存储模式
 	PolicyStorage string `json:"policy_storage,omitempty"`
 	// PolicyStateVersion 策略状态版本号

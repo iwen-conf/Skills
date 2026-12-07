@@ -33,12 +33,13 @@ For every business capability, design routes covering all applicable tracks rath
 
 1. **Never Trust Single-Layer Echoes**:
    - A UI toast ("Saved!") or HTTP `200 OK` response body is an *observation*, not an independent oracle.
-   - Always pair the action response with an **independent readback** (direct read-only SQL query against `$ARC_CLONE_PATH` / `$SHARD_NS` DB, independent lookup API under a verification observer, or persisted outbox/audit table check), then **reload/reopen** UI screens to prove durability rather than transient client memory.
+   - Always pair the action response with an **independent readback** (direct read-only SQL query against `$ARC_SHARD_DB` / `$ARC_CLONE_PATH` / `$SHARD_NS` TursoDB or Postgres shard, independent lookup API under a verification observer, or persisted outbox/audit table check), then **reload/reopen** UI screens to prove durability rather than transient client memory.
 2. **Positive Readability Before Negative Assertions**:
    - Before asserting an error banner is absent or an admin button is hidden for a guest, first assert the page/container and authenticated identity rendered cleanly—otherwise a blank crash page or 404 falsely passes negative assertions.
-3. **Dynamic Context Continuity Across Long Journeys**:
+3. **Dynamic Context Continuity & Registered Test Baseline Reuse Across Long Journeys**:
+   - Inherit registered environment URLs, role accounts, `0600` credentials, and seed entity IDs from `.arc/arc.db` (`arc testenv status --repo .`; automatically injected as `ARC_TEST_*`, `ARC_ACTOR_*`, `ARC_SEED_*`, `ARC_CURRENT_*`, and `seed.<key>` variables during `arc verify play` and `arc verify code run`) instead of creating throwaway empty DBs or new dummy accounts every run. Promote verified shard state back into a reusable checkpoint via `arc verify checkpoint promote`.
    - Pass generated IDs (`order_id`, `refund_id`, `session_token`) across steps via `[ARC_STEP_EVIDENCE]` `extracted_vars` (persisted by `arc verify play` into `$ARC_VARS_FILE` and `ARC_VARS_JSON`), never hardcoded magic IDs that collide under `--parallel`.
-   - Redact raw passwords, tokens, and keys (`<REDACTED>`) in `actual_input` logs while keeping exact structural keys and digests.
+   - Redact raw passwords, tokens, and keys (`<REDACTED>`) in `actual_input` and step output logs (enforced automatically by `arc verify play`) while keeping exact structural keys and digests.
 4. **Bounded Async Waiting (Zero `sleep`)**:
    - Poll the independent DB/API oracle with an explicit deadline and poll interval derived from the business SLA; fail immediately if an illegal intermediate state appears.
 5. **Web UI Semantic, A11y & Layout Gate**:

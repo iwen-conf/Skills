@@ -7,8 +7,9 @@ arc verify scan-surface --repo . --format ai-md              # 1. Inventory all 
 arc verify scan-world <entity.col> --repo . --format yaml    # 2. Reverse-scan coupled tables, columns & topics
 arc verify lint-story <story.yaml> --repo . --world-scan     # 3. Validate DAG, 100% world_flags, anti-softlock & scopes
 arc verify plan-shards <story.yaml> --out shards.yaml        # 4. Emit disjoint concurrent blind-test shards
-arc verify checkpoint build --story <story.yaml>             # 5. Materialize & assert savepoint snapshots
-arc verify play <story.yaml> --parallel --blind              # 6. Clone per-route SHARD_NS, run steps & check 6D diffs
+arc verify checkpoint build --story <story.yaml>             # 5. Materialize & PRAGMA quick_check non-empty TursoDB checkpoints
+arc verify checkpoint promote --save <id> --from <shard_db>  # 5b. Promote verified shard TursoDB into reusable baseline checkpoint
+arc verify play <story.yaml> [--source <db>] --parallel --blind  # 6. Clone per-route SHARD_NS/ARC_SHARD_DB, inject arc testenv & check 6D diffs
 arc verify completion <story.yaml> --repo . --world-scan     # 7. Gate: world=100% routes=100% probes=100% endings=100%
 arc verify explain --story <story_id> --format ai-md         # 8. Render 6-dimension Expected-vs-Actual audit ledger
 arc verify snapshot --story <story_id> --out <empty_dir>     # 9. Export self-contained UTF-8 HTML+JSON Workbench
@@ -19,6 +20,8 @@ arc verify snapshot --story <story_id> --out <empty_dir>     # 9. Export self-co
 ```yaml
 story_id: order_payment_refund
 focal_entity: orders.id
+env_id: default                             # Inherits registered arc testenv baseline, actors & seeds from .arc/arc.db
+actors: [buyer_a, admin]                    # Automatically injects ARC_ACTOR_* & redacts secrets from step logs
 frozen_readonly: [api/openapi.yaml, db/migrations/001_init.sql]
 blind_mask: [internal/payment/service.go]   # Hidden in --blind mode to prevent white-box cheating
 
@@ -31,7 +34,9 @@ world_flags:
 checkpoints:
   - save_id: save_01_funded_buyer
     parent: root
-    engine: postgres                        # dir | sqlite | postgres (CREATE DATABASE ... TEMPLATE)
+    engine: turso                           # turso (default embedded) | dir | postgres (legacy sqlite normalizes to turso)
+    source_db: .arc/verify/baseline.turso.db # Optional explicit TursoDB baseline (else inherits arc_test_envs.db_path)
+    require_tables: [accounts, wallets]     # Enforces PRAGMA quick_check + non-empty tables (blocks 0-byte DBs)
     seed_cmd: "./scripts/seed_buyer.sh"
     assert_flags: { wallet_balance: 10000, order_status: NONE }
     assert_cmd: "./scripts/check_seed.sh"   # Non-zero aborts build so broken setup never runs
@@ -44,6 +49,7 @@ routes:
     runtime_ns: ns_e2e_pay_refund
     sequence:
       - step: 1
+        actor: buyer_a                      # Sets ARC_CURRENT_ACTOR_ACCOUNT / _PASSWORD / _TOKEN for this step
         choice: payment.create_and_confirm
         expected_behavior: ALLOW_TRANSITION
         preconditions: { buyer_authenticated: true, wallet_balance: 10000 }

@@ -162,7 +162,8 @@ func cmdCodePlan(args []string) int {
 	}
 	// 3. 按需持久化至账本或导出计划文件
 	if *saveDB {
-		ledger, lErr := openStoryLedger(*dbPath)
+		resolvedDB := resolveVerifyDBPath(*dbPath, *repoDir, visited["db"])
+		ledger, lErr := openStoryLedger(resolvedDB)
 		if lErr != nil {
 			fmt.Fprintf(os.Stderr, "arc verify code plan db: %v\n", lErr)
 			return 1
@@ -250,7 +251,8 @@ func cmdCodeRun(args []string) int {
 	}
 
 	// 2. 先打开账本以支持按 plan_id 回退查询已入库计划，同时保留原 plan.RepoRoot
-	ledger, err := openStoryLedger(*dbPath)
+	resolvedDB := resolveVerifyDBPath(*dbPath, *repoDir, visited["db"])
+	ledger, err := openStoryLedger(resolvedDB)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "arc verify code run db: %v\n", err)
 		return 1
@@ -327,8 +329,12 @@ func cmdCodeExplain(args []string) int {
 	if _, err := parseInterleavedFlags(fl, args); err != nil {
 		return 2
 	}
+	visited := map[string]bool{}
+	fl.Visit(func(f *flag.Flag) {
+		visited[f.Name] = true
+	})
 	id := nonEmpty(*planID, nonEmpty(*graphID, *storyID))
-	ledger, err := openStoryLedger(*dbPath)
+	ledger, err := openStoryLedger(resolveVerifyDBPath(*dbPath, ".", visited["db"]))
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "arc verify code explain: %v\n", err)
 		return 1
@@ -367,9 +373,13 @@ func cmdCodeGate(args []string) int {
 		return 2
 	}
 	reqOverlookedExplicit := false
+	dbVisited := false
 	fl.Visit(func(f *flag.Flag) {
 		if f.Name == "require-overlooked" {
 			reqOverlookedExplicit = true
+		}
+		if f.Name == "db" {
+			dbVisited = true
 		}
 	})
 	minTier := TierUnspecified
@@ -382,7 +392,7 @@ func cmdCodeGate(args []string) int {
 		minTier = parsed
 	}
 	id := nonEmpty(*planID, nonEmpty(*graphID, *storyID))
-	ledger, err := openStoryLedger(*dbPath)
+	ledger, err := openStoryLedger(resolveVerifyDBPath(*dbPath, ".", dbVisited))
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "arc verify code gate: %v\n", err)
 		return 1
@@ -440,8 +450,12 @@ func cmdCodeSnapshot(args []string) int {
 	if _, err := parseInterleavedFlags(fl, args); err != nil {
 		return 2
 	}
+	visited := map[string]bool{}
+	fl.Visit(func(f *flag.Flag) {
+		visited[f.Name] = true
+	})
 	id := nonEmpty(*planID, nonEmpty(*graphID, *storyID))
-	ledger, err := openStoryLedger(*dbPath)
+	ledger, err := openStoryLedger(resolveVerifyDBPath(*dbPath, ".", visited["db"]))
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "arc verify code snapshot: %v\n", err)
 		return 1

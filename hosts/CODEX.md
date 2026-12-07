@@ -1,6 +1,6 @@
 # Codex Host Adapter
 
-1. Follow root `AGENTS.md`. Prefer deterministic CLI proof (`arc idx`, `arc-wave`, `gate.sh check`, `arc verify`) over prose summaries.
-2. Honor `.arc/arc.db` optimistic CAS versions (`--expected-version`) and frozen OpenAPI / Protobuf / SQL contracts.
-3. Run `bash ~/.codex/skills/arc-code/scripts/gate.sh check --task <slug>`, `arc update --changed-only`, `arc index flush --repo .`, and `arc-wave handoff` before stopping or switching agents.
-4. Before any `git push`, run `check` (`push_summary.py`) and synthesize by **business capability & side effects** with exact `涉及文件` paths per row into three separate Markdown tables: **新增功能（Added）**, **删除与收敛（Deleted — 副作用与影响面）**, and **修改调整（Modified — 原有行为 -> 现在行为）**.
+1. Follow root `AGENTS.md` and `skills/_shared/contract.md` §0. Prefer deterministic CLI proof (`arc idx`, `arc-wave`, `gate.sh check`, `arc verify`); start with `arc idx doctor --format json` and `arc idx skeleton <paths...>` -> `symbol --exact` -> `impact --prod-only` -> `search --prod-only` -> `ast`.
+2. Routing & TursoDB baseline: L0 -> `arc-code` + `gate.sh` (`--profile fast` if tests touched); L1/L2 -> freeze contracts + `arc-audit` (`design`) -> `arc-code` (honor `.arc/arc.db` CAS `--expected-version` & `arc testenv`) -> `arc-verify` (`standard|deep`) + fresh-session `arc-audit` (`accept` + `acceptance_bundle.py` + `cost-and-risk-scan.py --diff`; `sec-cost` when triggered).
+3. Close with `bash ~/.codex/skills/arc-code/scripts/gate.sh check --task <slug>`, `arc update --changed-only`, `arc index flush --repo .`, and `arc-wave handoff --scope '<paths>'|@<file>` (omitted scope = empty; inspect `git diff` on `Peer-WIP` ingress).
+4. Enforce 3-zone autonomy (Green continuous; Yellow plain-Chinese choices; Red `--delivery-ceiling` + `push_summary.py --require-stage` with 3 business tables + `涉及文件`), `--forbid-pattern`, `--allow-delete`, and current runtime/payload parity evidence.

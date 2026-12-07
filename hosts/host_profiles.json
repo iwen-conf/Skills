@@ -5,17 +5,27 @@
     "arc-code",
     "arc-verify",
     "arc-audit",
-    "check",
-    "lazycat"
+    "check"
   ],
+  "workspace_skills": {
+    "lazycat": [
+      "~/Documents/Code/Lazycat"
+    ]
+  },
+  "catalog_root": "~/.agents/catalog",
+  "catalog_skills": {
+    "lanhu-design": "~/Documents/Code/Go/lanhu-cli/skills/lanhu-design",
+    "software-copyright-materials": "~/.agents/repos/SoftwareCopyright-Skill/software-copyright-materials"
+  },
   "external_targets": {
-    "lanhu-design": "~/Documents/Code/Go/lanhu-cli/skills/lanhu-design"
+    "apple-design": "~/.agents/repos/apple-design-skill",
+    "cua-driver": "~/.cua-driver/skills/cua-driver"
   },
   "allowed_external": [
     "agent-browser",
-    "lanhu-design",
+    "apple-design",
     "cua-driver",
-    "software-copyright-materials"
+    "rex"
   ],
   "external_pins": {
     "software-copyright-materials": {

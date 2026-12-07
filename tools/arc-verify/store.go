@@ -14,7 +14,10 @@ import (
 	_ "turso.tech/database/tursogo"
 )
 
-const defaultVerifyDB = ".arc/verify/story.db"
+const (
+	defaultVerifyDB = ".arc/arc.db"
+	legacyStoryDB   = ".arc/verify/story.db"
+)
 
 var storySchema = []string{
 	`CREATE TABLE IF NOT EXISTS story_definitions (
@@ -177,6 +180,40 @@ var storySchema = []string{
 		created_at TEXT NOT NULL
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_formal_verify_lookup ON formal_verify_runs(repo_root, created_at)`,
+	`CREATE TABLE IF NOT EXISTS arc_test_envs (
+		env_id TEXT PRIMARY KEY,
+		kind TEXT NOT NULL DEFAULT 'isolated',
+		base_url TEXT NOT NULL DEFAULT '',
+		db_engine TEXT NOT NULL DEFAULT 'turso',
+		db_path TEXT NOT NULL DEFAULT '',
+		seed_cmd TEXT NOT NULL DEFAULT '',
+		health_cmd TEXT NOT NULL DEFAULT '',
+		is_default INTEGER NOT NULL DEFAULT 0,
+		updated_at TEXT NOT NULL
+	)`,
+	`CREATE TABLE IF NOT EXISTS arc_test_actors (
+		actor_id TEXT PRIMARY KEY,
+		env_id TEXT NOT NULL DEFAULT 'default',
+		role TEXT NOT NULL,
+		account TEXT NOT NULL,
+		credential_key TEXT NOT NULL,
+		login_url TEXT NOT NULL DEFAULT '',
+		login_cmd TEXT NOT NULL DEFAULT '',
+		token_json_path TEXT NOT NULL DEFAULT '',
+		auth_header TEXT NOT NULL DEFAULT 'Authorization',
+		auth_prefix TEXT NOT NULL DEFAULT 'Bearer ',
+		updated_at TEXT NOT NULL
+	)`,
+	`CREATE TABLE IF NOT EXISTS arc_seed_entities (
+		entity_key TEXT PRIMARY KEY,
+		env_id TEXT NOT NULL DEFAULT 'default',
+		entity_kind TEXT NOT NULL,
+		entity_id TEXT NOT NULL,
+		owner_actor TEXT NOT NULL DEFAULT '',
+		source_save_id TEXT NOT NULL DEFAULT '',
+		metadata_json TEXT NOT NULL DEFAULT '{}',
+		updated_at TEXT NOT NULL
+	)`,
 }
 
 // StoryLedger 通过具名私有互斥锁与数据库句柄管理六维验证账本（禁止暴露内部锁或DB）
@@ -205,6 +242,30 @@ type CheckpointRecord struct {
 	DigestSHA256 string `json:"digest_sha256"`
 	// CreatedAt 创建UTC时间戳
 	CreatedAt string `json:"created_at"`
+}
+
+// resolveVerifyDBPath 按显式标志与目标仓库根目录解析统一TursoDB账本路径（避免相对路径污染CWD）
+// 请求体
+// explicitDB 命令行解析出的 --db 参数值
+// repoDir 目标仓库根目录路径
+// dbVisited 命令行是否显式传入 --db 标志
+// 响应体
+// resolved 最终用于打开验证账本的数据库文件路径
+func resolveVerifyDBPath(explicitDB, repoDir string, dbVisited bool) string {
+	// 1. 显式传入 --db 时直接尊重调用方路径
+	if dbVisited && explicitDB != "" {
+		return explicitDB
+	}
+	// 2. 基于目标仓库根目录优先使用统一 .arc/arc.db，仅当旧库独存时兼容回退
+	root := canonicalRepoRoot(repoDir)
+	unified := filepath.Join(root, defaultVerifyDB)
+	legacy := filepath.Join(root, legacyStoryDB)
+	if _, err := os.Stat(unified); errors.Is(err, os.ErrNotExist) {
+		if _, legErr := os.Stat(legacy); legErr == nil {
+			return legacy
+		}
+	}
+	return unified
 }
 
 // openStoryLedger 打开单连接Storyline验证账本并幂等初始化表结构

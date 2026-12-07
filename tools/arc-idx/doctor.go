@@ -85,6 +85,10 @@ func cmdDoctor(args []string) error {
 		rep.Advice = append(rep.Advice, "no zoekt shards: run `arc idx index`")
 	} else {
 		rep.IndexAge = time.Since(idxTime).Round(time.Second).String()
+		if loadManifest(repo) == nil {
+			rep.IndexStale = true
+			rep.Advice = append(rep.Advice, "index schema upgraded: run `arc idx index --quiet`")
+		}
 		if newest := newestSourceMTime(repo); newest.After(idxTime) {
 			rep.IndexStale = true
 			rep.Advice = append(rep.Advice, "index older than sources: run `arc idx index` or `arc idx daemon start`")
@@ -103,6 +107,7 @@ func cmdDoctor(args []string) error {
 		}
 	}
 
+	recordUsageMetrics(repo.Root, "doctor", "", *format, false, 1, 0)
 	if *format == "json" {
 		return emitRawJSON(json.MarshalIndent(rep, "", "  "))
 	}
@@ -125,7 +130,9 @@ func cmdDoctor(args []string) error {
 			fmt.Fprintf(&b, "- %s\n", a)
 		}
 	}
-	fmt.Print(b.String())
+	md := b.String()
+	addUsageOutputBytes(len(md))
+	fmt.Print(md)
 	return nil
 }
 

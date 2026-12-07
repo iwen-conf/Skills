@@ -39,7 +39,7 @@ func syncCommand(args []string) error {
 		if err != nil {
 			return err
 		}
-		defer db.Close()
+		defer func() { _ = closeArcDB(db) }()
 		return reconcileGit(db, root, *task)
 	})
 }

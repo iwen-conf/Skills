@@ -19,6 +19,10 @@ type Storyline struct {
 	StoryID string `yaml:"story_id" json:"story_id"`
 	// FocalEntity 核心受控业务实体（如 users.id）
 	FocalEntity string `yaml:"focal_entity" json:"focal_entity"`
+	// EnvID 绑定的测试环境标识（默认取 .arc/arc.db 中的默认环境）
+	EnvID string `yaml:"env_id,omitempty" json:"env_id,omitempty"`
+	// Actors 该故事线声明复用的测试角色ID列表
+	Actors []string `yaml:"actors,omitempty" json:"actors,omitempty"`
 	// FrozenReadonly 严禁被并发路由修改的冻结只读路径模式
 	FrozenReadonly []string `yaml:"frozen_readonly,omitempty" json:"frozen_readonly,omitempty"`
 	// BlindMask 盲测模式下向子Agent隐藏的敏感路径掩码
@@ -43,8 +47,12 @@ type Checkpoint struct {
 	SaveID string `yaml:"save_id" json:"save_id"`
 	// Parent 父级检查点ID（根节点为 root）
 	Parent string `yaml:"parent" json:"parent"`
-	// Engine 存储引擎类型（dir | sqlite | postgres）
+	// Engine 存储引擎类型（dir | turso | sqlite | postgres）
 	Engine string `yaml:"engine,omitempty" json:"engine,omitempty"`
+	// SourceDB 基线TursoDB仓库相对路径（为空时自动继承已注册测试环境db_path）
+	SourceDB string `yaml:"source_db,omitempty" json:"source_db,omitempty"`
+	// RequireTables 检查点构建完成后必须存在且行数大于0的业务表名列表
+	RequireTables []string `yaml:"require_tables,omitempty" json:"require_tables,omitempty"`
 	// SetupSteps 构建检查点的初始化步骤序列
 	SetupSteps []SetupStep `yaml:"setup_steps" json:"setup_steps"`
 	// AssertFlags 检查点构建完成后的状态断言映射
@@ -93,6 +101,8 @@ type RouteStep struct {
 	Step int `yaml:"step" json:"step"`
 	// Choice 业务分支动作标识
 	Choice string `yaml:"choice" json:"choice"`
+	// Actor 当前步骤使用的已注册测试角色ID（自动注入账号、密码与Token环境变量）
+	Actor string `yaml:"actor,omitempty" json:"actor,omitempty"`
 	// ExpectedBehavior 预期行为分类枚举
 	ExpectedBehavior string `yaml:"expected_behavior,omitempty" json:"expected_behavior,omitempty"`
 	// Preconditions 前置环境与业务条件强类型映射

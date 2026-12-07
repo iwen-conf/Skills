@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -16,21 +17,27 @@ import (
 // 响应体
 // code 进程退出状态码
 func cmdInit(args []string) int {
-	// 1. 解析账本数据库路径标志
+	// 1. 解析账本数据库路径与仓库根目录标志
 	fl := flag.NewFlagSet("init", flag.ContinueOnError)
+	repoDir := fl.String("repo", ".", "repository root")
 	dbPath := fl.String("db", defaultVerifyDB, "ledger database path")
 	if _, err := parseInterleavedFlags(fl, args); err != nil {
 		return 2
 	}
-	// 2. 打开并创建Storyline账本表结构
-	ledger, err := openStoryLedger(*dbPath)
+	visited := map[string]bool{}
+	fl.Visit(func(f *flag.Flag) {
+		visited[f.Name] = true
+	})
+	resolvedDB := resolveVerifyDBPath(*dbPath, *repoDir, visited["db"])
+	// 2. 打开并创建统一TursoDB账本表结构
+	ledger, err := openStoryLedger(resolvedDB)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "arc verify init: %v\n", err)
 		return 1
 	}
 	defer ledger.Close()
 	// 3. 输出具名初始化成功响应
-	return emitRawJSON(json.MarshalIndent(initResponse{Initialized: true, DB: *dbPath, Engine: "storyline-v3.1-6d"}, "", "  "))
+	return emitRawJSON(json.MarshalIndent(initResponse{Initialized: true, DB: resolvedDB, Engine: "turso-storyline-v3.2-6d"}, "", "  "))
 }
 
 // cmdImport 解析并导入Storyline声明文件到验证账本
@@ -39,8 +46,9 @@ func cmdInit(args []string) int {
 // 响应体
 // code 进程退出状态码
 func cmdImport(args []string) int {
-	// 1. 解析文件路径与账本数据库参数
+	// 1. 解析文件路径、仓库目录与账本数据库参数
 	fl := flag.NewFlagSet("import", flag.ContinueOnError)
+	repoDir := fl.String("repo", ".", "repository root")
 	dbPath := fl.String("db", defaultVerifyDB, "ledger database path")
 	file := fl.String("file", "", "storyline YAML/JSON file")
 	pos, err := parseInterleavedFlags(fl, args)
@@ -48,16 +56,21 @@ func cmdImport(args []string) int {
 		*file = pos[0]
 	}
 	if err != nil || *file == "" {
-		fmt.Fprintln(os.Stderr, "usage: arc verify import --file <story.yaml> [--db PATH]")
+		fmt.Fprintln(os.Stderr, "usage: arc verify import --file <story.yaml> [--repo DIR] [--db PATH]")
 		return 2
 	}
+	visited := map[string]bool{}
+	fl.Visit(func(f *flag.Flag) {
+		visited[f.Name] = true
+	})
+	resolvedDB := resolveVerifyDBPath(*dbPath, *repoDir, visited["db"])
 	// 2. 加载故事线定义并持久化写入账本
 	s, err := loadStoryline(*file)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "arc verify import: %v\n", err)
 		return 1
 	}
-	ledger, err := openStoryLedger(*dbPath)
+	ledger, err := openStoryLedger(resolvedDB)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "arc verify import: %v\n", err)
 		return 1
@@ -254,16 +267,20 @@ func cmdPlanShards(args []string) int {
 func cmdCheckpoint(args []string) int {
 	// 1. 解析二级动作名称与检查点配置参数
 	if len(args) < 1 {
-		fmt.Fprintln(os.Stderr, "usage: arc verify checkpoint <build|clone|list> --story <story.yaml> [flags]")
+		fmt.Fprintln(os.Stderr, "usage: arc verify checkpoint <build|clone|promote|list> --story <story.yaml> [flags]")
 		return 2
 	}
 	sub := args[0]
 	fl := flag.NewFlagSet("checkpoint", flag.ContinueOnError)
 	storyFile := fl.String("story", "", "storyline YAML file")
 	saveID := fl.String("save", "", "checkpoint save_id (for clone)")
+	fromSave := fl.String("from-save", "", "source save_id (for promote)")
+	fromNS := fl.String("from-ns", "", "source runtime_ns (for promote)")
+	toSave := fl.String("to-save", "", "target save_id (for promote)")
+	reqTablesCSV := fl.String("require-table", "", "comma-separated required non-empty tables (for promote)")
 	ns := fl.String("ns", "ns_default", "runtime namespace (for clone)")
-	engine := fl.String("engine", "", "checkpoint engine: dir | sqlite | postgres")
-	source := fl.String("source", "", "source sqlite file (for sqlite engine)")
+	engine := fl.String("engine", "", "checkpoint engine: dir | turso | sqlite | postgres")
+	source := fl.String("source", "", "source turso/sqlite file (for turso engine)")
 	pgURL := fl.String("pg-url", "", "PostgreSQL admin URL (for postgres engine)")
 	repoDir := fl.String("repo", ".", "repository root")
 	dbPath := fl.String("db", defaultVerifyDB, "ledger database path")
@@ -274,20 +291,25 @@ func cmdCheckpoint(args []string) int {
 		fmt.Fprintln(os.Stderr, "arc verify checkpoint: --story is required")
 		return 2
 	}
+	visited := map[string]bool{}
+	fl.Visit(func(f *flag.Flag) {
+		visited[f.Name] = true
+	})
+	resolvedDB := resolveVerifyDBPath(*dbPath, *repoDir, visited["db"])
 	// 2. 加载故事线定义并打开验证账本
 	s, err := loadStoryline(*storyFile)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "arc verify checkpoint: %v\n", err)
 		return 1
 	}
-	ledger, err := openStoryLedger(*dbPath)
+	ledger, err := openStoryLedger(resolvedDB)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "arc verify checkpoint: %v\n", err)
 		return 1
 	}
 	defer ledger.Close()
 	absRoot, _ := filepath.Abs(*repoDir)
-	// 3. 按 build/clone/list 分支执行并输出具名响应结构体
+	// 3. 按 build/clone/promote/list 分支执行并输出具名响应结构体
 	switch sub {
 	case "build":
 		recs, err := buildCheckpoints(ledger, s, absRoot, *engine, *source, *pgURL)
@@ -303,7 +325,7 @@ func cmdCheckpoint(args []string) int {
 		}
 		eng := *engine
 		if eng == "" {
-			eng = "dir"
+			eng = "turso"
 		}
 		clonePath, err := cloneCheckpoint(absRoot, s.StoryID, *saveID, *ns, eng, *pgURL)
 		if err != nil {
@@ -316,6 +338,19 @@ func cmdCheckpoint(args []string) int {
 			RuntimeNS:    *ns,
 			ClonePath:    clonePath,
 		}, "", "  "))
+	case "promote":
+		var reqTables []string
+		for _, t := range strings.Split(*reqTablesCSV, ",") {
+			if trimmed := strings.TrimSpace(t); trimmed != "" {
+				reqTables = append(reqTables, trimmed)
+			}
+		}
+		rec, err := promoteShardToCheckpoint(ledger, s, absRoot, *fromSave, *fromNS, *toSave, reqTables)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "arc verify checkpoint promote: %v\n", err)
+			return 1
+		}
+		return emitRawJSON(json.MarshalIndent(rec, "", "  "))
 	case "list":
 		recs, err := ledger.ListCheckpoints(s.StoryID)
 		if err != nil {

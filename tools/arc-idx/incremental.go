@@ -55,6 +55,8 @@ func layerWeight(layer string) float64 {
 	}
 }
 
+const currentManifestVersion = 2
+
 type indexManifest struct {
 	Version int               `json:"version"`
 	Files   map[string]string `json:"files"`
@@ -70,7 +72,7 @@ func loadManifest(repo *Repo) *indexManifest {
 		return nil
 	}
 	var m indexManifest
-	if json.Unmarshal(data, &m) != nil || m.Version != 1 || m.Files == nil {
+	if json.Unmarshal(data, &m) != nil || m.Version != currentManifestVersion || m.Files == nil {
 		return nil
 	}
 	return &m
@@ -80,7 +82,7 @@ func saveManifest(repo *Repo, files map[string]string) error {
 	if err := os.MkdirAll(repo.IndexDir, 0o755); err != nil {
 		return err
 	}
-	payload, err := json.Marshal(indexManifest{Version: 1, Files: files})
+	payload, err := json.Marshal(indexManifest{Version: currentManifestVersion, Files: files})
 	if err != nil {
 		return err
 	}

@@ -98,12 +98,15 @@ func scanExtendedCodeSignals(
 		if isTest {
 			if strings.Contains(low, "porcupine") || strings.Contains(low, "linearizab") || strings.Contains(low, "stateright") {
 				addHarness("linearizability", rel)
+				addHarness(lang+":linearizability", rel)
 			}
 			if strings.Contains(low, "synctest") || strings.Contains(low, "turmoil") || strings.Contains(low, "madsim") || strings.Contains(low, "simulation") || strings.Contains(low, "usefaketimers") {
 				addHarness("simulation", rel)
+				addHarness(lang+":simulation", rel)
 			}
 			if strings.Contains(low, "failpoint") || strings.Contains(low, "chaos") || strings.Contains(low, "crashrecovery") || strings.Contains(low, "fault") {
 				addHarness("fault_injection", rel)
+				addHarness(lang+":fault_injection", rel)
 			}
 			if strings.Contains(low, "axebuilder") || strings.Contains(low, "performaccessibilityaudit") || strings.Contains(low, "roborazzi") {
 				addHarness("ui_a11y", rel)
@@ -263,7 +266,7 @@ func evaluateTechniqueForLanguages(
 		return evaluateTechniqueForPlan(spec, matchedLangs[0], maxTier, opts, profile, sigMap, cache)
 	}
 
-	// 3. 合并多个语言子目标的工具可用性、夹具状态与复合命令（任一语言缺工具或夹具均如实暴露阻塞）
+	// 3. 合并多个语言子目标的工具可用性、夹具状态与复合命令（非Strict模式下跳过无专项夹具语言以防0用例误阻塞）
 	item := PlannedTechnique{
 		Index:             spec.Index,
 		TechniqueID:       spec.ID,
@@ -279,7 +282,8 @@ func evaluateTechniqueForLanguages(
 		ReportFormats:     spec.ReportFormats,
 		EvidencePath:      spec.EvidenceStorage.ArtifactDirTemplate,
 	}
-	var toolNames, cmds, missingList, installHints []string
+	var allTargets []PlannedLanguageTarget
+	readyCount := 0
 	for i, adapter := range matchedAdapters {
 		lang := matchedLangs[i]
 		avail, _ := probeAdapterAvailability(adapter, cache)
@@ -287,29 +291,21 @@ func evaluateTechniqueForLanguages(
 		harnessReady := true
 		if adapter.RequiresHarness {
 			item.HarnessRequired = true
-			if profile != nil {
-				harnessReady = len(profile.DetectedHarnesses[adapter.HarnessKey]) > 0
-				if !harnessReady && spec.ID == "property" && len(profile.DetectedHarnesses["proptest"]) > 0 {
-					harnessReady = true
-				}
-			} else {
-				harnessReady = false
+			harnessReady = isLanguageHarnessReady(profile, lang, adapter.HarnessKey)
+			if !harnessReady && spec.ID == "property" && isLanguageHarnessReady(profile, lang, "proptest") {
+				harnessReady = true
 			}
+		}
+		if harnessReady {
+			readyCount++
 		}
 		targetMissing := ""
 		if !resolvedAvail {
-			item.ToolAvailable = false
 			targetMissing = fmt.Sprintf("[%s] missing tool: %s", lang, resolvedTool)
-			missingList = append(missingList, targetMissing)
-			if adapter.InstallHint != "" {
-				installHints = append(installHints, fmt.Sprintf("[%s] %s", lang, adapter.InstallHint))
-			}
 		} else if adapter.RequiresHarness && !harnessReady {
-			item.HarnessReady = false
 			targetMissing = fmt.Sprintf("[%s] %s", lang, adapter.HarnessHint)
-			missingList = append(missingList, targetMissing)
 		}
-		item.Targets = append(item.Targets, PlannedLanguageTarget{
+		allTargets = append(allTargets, PlannedLanguageTarget{
 			Language:            lang,
 			ToolName:            resolvedTool,
 			Command:             resolvedCmd,
@@ -319,8 +315,38 @@ func evaluateTechniqueForLanguages(
 			MissingPrerequisite: targetMissing,
 			InstallHint:         adapter.InstallHint,
 		})
-		toolNames = append(toolNames, lang+":"+resolvedTool)
-		cmds = append(cmds, "("+resolvedCmd+")")
+	}
+	var (
+		selectedTargets []PlannedLanguageTarget
+		activeLangs     []string
+		toolNames       []string
+		cmds            []string
+		missingList     []string
+		installHints    []string
+	)
+	filterPartial := item.HarnessRequired && !opts.Strict && readyCount > 0 && readyCount < len(allTargets)
+	for _, t := range allTargets {
+		if filterPartial && !t.HarnessReady {
+			continue
+		}
+		selectedTargets = append(selectedTargets, t)
+		activeLangs = append(activeLangs, t.Language)
+		toolNames = append(toolNames, t.Language+":"+t.ToolName)
+		cmds = append(cmds, "("+t.Command+")")
+		if !t.ToolAvailable {
+			item.ToolAvailable = false
+			missingList = append(missingList, t.MissingPrerequisite)
+			if t.InstallHint != "" {
+				installHints = append(installHints, fmt.Sprintf("[%s] %s", t.Language, t.InstallHint))
+			}
+		} else if t.HarnessRequired && !t.HarnessReady {
+			item.HarnessReady = false
+			missingList = append(missingList, t.MissingPrerequisite)
+		}
+	}
+	item.Targets = selectedTargets
+	if len(activeLangs) > 0 {
+		item.Language = strings.Join(activeLangs, "+")
 	}
 	item.ToolName = strings.Join(toolNames, " + ")
 	item.Command = strings.Join(cmds, " && ")

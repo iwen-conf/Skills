@@ -12,9 +12,9 @@ TOOL_LINES=10
 
 usage() {
   cat <<'EOF'
-usage: gate.sh start [--task <slug>] [--force]
+usage: gate.sh start [--task <slug>] [--scope <file>] [--require-check <name>]... [--forbid-pattern <regex>]... [--delivery-ceiling <stage>] [--force]
        gate.sh red [--task <slug>] [--allow <path>]... -- <test command> [args...]
-       gate.sh check [--task <slug>] [--max-files N] [--strict] [--scope <file>] [--frozen <glob>]... [--require-red]
+       gate.sh check [--task <slug>] [--max-files N] [--strict] [--scope <file>] [--frozen <glob>]... [--forbid-pattern <regex>]... [--delivery-ceiling <stage>] [--require-red] [--require-check <name>]... [--allow-delete <path>]...
 
 start   Record HEAD, `git status` entries and content hashes of files that are already dirty
         or untracked into .arc/artifacts/<slug>/baseline.json. Refuses to overwrite an
@@ -38,8 +38,15 @@ check   Check the change set since the baseline: placeholders, suppressions, go-
 --max-files N    scope WARN threshold (default 20)
 --strict         run the full test suite of every detected stack
 --scope <file>   one glob per line, # comments allowed; * also matches /, a trailing /
-                 or a bare directory matches everything below it
+                 or a bare directory matches everything below it; start freezes it,
+                 check inherits it and an extra scope can only narrow it
+--require-check <name> freeze a required check family (tests, format, lint, red-first, etc.)
+                 at start; check can add requirements but cannot omit frozen ones
+--allow-delete <path> check only: exact repo-relative file authorized for deletion;
+                 write scope alone never authorizes removal
 --frozen <glob>  check only: repeatable path/glob of Wave 0 frozen contracts that must not change
+--forbid-pattern <regex> freeze a forbidden regex at start (or add on check); fails if matched in changed or in-scope files
+--delivery-ceiling <stage> freeze max authorized delivery stage (edit_only|commit|push|pr_open|pr_merge|deploy)
 --allow <path>   red only: non-test file that may change before the first red (repeatable)
 --require-red    fail unless a red record failed on an assertion and every recorded red
                  command now passes; red records are re-run whenever they exist
@@ -80,13 +87,14 @@ TEST_FILE = re.compile(r"(?:^test_.*\.py|_test\.(?:go|py)|\.(?:test|spec)\.[cm]?
                        r"|Tests?\.(?:java|kt|kts|swift|cs)|\.test\.ets|^conftest\.py)$")
 # A red run must fail inside a test; these mean the test never compiled, imported or ran.
 BUILD_ERROR = re.compile(r"\[build failed\]|\bundefined: |\bcannot find package\b|\bcould not compile\b"
+                         r"|(?mi:^.*python[0-9.]*: No module named [^\r\n]+$)"
                          r"|\berror\[E\d{4}\]|\bTS\d{4}:|Cannot find module|\bModuleNotFoundError:"
                          r"|\bImportError:|\bSyntaxError:|\bERROR collecting\b|\berrors? during collection\b"
                          r"|\bcannot find symbol\b|\bUnresolved reference\b|error: cannot find '[^']+' in scope"
                          r"|(?m:^FAIL[ \t]+[^\r\n]+\[setup failed\]$)"
                          r"|(?m:^go: [^\r\n]*no space left on device$)")
 NO_TESTS = re.compile(r"\bno tests ran\b|\bno test files\b|\bNo tests? (?:files )?found\b"
-                      r"|\bno tests to run\b|^Ran 0 tests\b|\b0 passing\b", re.M)
+                      r"|\bno tests to run\b|^Ran 0 tests\b|\b0 passing\b|^\s*0 pass\b", re.M)
 STUB_LINES = 20
 MAX_GO_LINES = 1200
 GENERATED_GO = re.compile(rb"^// Code generated .* DO NOT EDIT\.\r?$", re.M)
@@ -387,7 +395,7 @@ def load_baseline(path):
     return data
 
 
-def snapshot(root, artdir, head, branch, task, out):
+def snapshot(root, artdir, head, branch, task, out, scope, required, forbid_file, ceiling):
     fields = git(root, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames"]).split(b"\0")
     entries, i = [], 0
     while i < len(fields):
@@ -417,13 +425,17 @@ def snapshot(root, artdir, head, branch, task, out):
                         fh.write(data)
             files[path] = {"hash": state, "blob": blob}
     record = {
-        "version": 1,
+        "version": 2,
         "task": task,
         "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "head": head,
         "branch": branch or None,
         "status": entries,
         "files": files,
+        "scope": read_list(scope),
+        "required_checks": read_list(required),
+        "forbid_patterns": read_list(forbid_file),
+        "delivery_ceiling": ceiling or None,
     }
     tmp = out + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
@@ -435,6 +447,139 @@ def snapshot(root, artdir, head, branch, task, out):
 
 def head(baseline):
     print(load_baseline(baseline)["head"])
+
+
+def contract(baseline, outdir):
+    data = load_baseline(baseline)
+    for key in ("scope", "required_checks", "forbid_patterns"):
+        values = data.get(key, [])
+        if not isinstance(values, list) or any(not isinstance(v, str) or not v for v in values):
+            raise ValueError("invalid frozen " + key)
+        write_list(os.path.join(outdir, "frozen-" + key), values)
+    ceiling = data.get("delivery_ceiling")
+    if ceiling is not None and (not isinstance(ceiling, str) or not ceiling):
+        raise ValueError("invalid frozen delivery_ceiling")
+    with open(os.path.join(outdir, "frozen-delivery_ceiling"), "w", encoding="utf-8") as fh:
+        if ceiling:
+            fh.write(ceiling)
+
+
+def _glob_to_regex(glob):
+    out = ["^"]
+    i, n = 0, len(glob)
+    while i < n:
+        ch = glob[i]
+        if ch == "*":
+            out.append(".*")
+        elif ch == "?":
+            out.append(".")
+        elif ch == "[":
+            j = i + 1
+            if j < n and glob[j] in ("!", "^"):
+                j += 1
+            if j < n and glob[j] == "]":
+                j += 1
+            while j < n and glob[j] != "]":
+                j += 1
+            if j >= n:
+                out.append(re.escape(ch))
+            else:
+                body = glob[i + 1:j].replace("\\", "\\\\")
+                if body.startswith("!"):
+                    body = "^" + body[1:]
+                out.append("[" + body + "]")
+                i = j
+        else:
+            out.append(re.escape(ch))
+        i += 1
+    out.append("$")
+    return re.compile("".join(out))
+
+
+def _matches_scope_glob(path, glob):
+    g = glob[2:] if glob.startswith("./") else glob
+    if g.endswith("/"):
+        g = g + "*"
+    if _glob_to_regex(g).match(path) or _glob_to_regex(g + "/*").match(path):
+        return True
+    if g.startswith("**/") and len(g) > 3:
+        if _glob_to_regex(g[3:]).match(path):
+            return True
+    return False
+
+
+def validate_patterns(patterns_file):
+    for pat in read_list(patterns_file):
+        try:
+            re.compile(pat)
+        except re.error as exc:
+            sys.stderr.write("gate.sh: invalid --forbid-pattern %r: %s\n" % (pat, exc))
+            sys.exit(2)
+
+
+def forbid_patterns(root, changed_file, scope_file, patterns_file):
+    raw_pats = read_list(patterns_file)
+    compiled = []
+    seen = set()
+    for pat in raw_pats:
+        if pat in seen:
+            continue
+        seen.add(pat)
+        try:
+            compiled.append((pat, re.compile(pat)))
+        except re.error as exc:
+            sys.stderr.write("gate.sh: invalid --forbid-pattern %r: %s\n" % (pat, exc))
+            sys.exit(2)
+    if not compiled:
+        return
+    candidates = set(read_list(changed_file))
+    scope_globs = read_list(scope_file)
+    if scope_globs:
+        all_files = zsplit(git(root, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"]))
+        for rel_p in all_files:
+            if rel_p == ".arc" or rel_p.startswith(ARC_DIR):
+                continue
+            if any(_matches_scope_glob(rel_p, g) for g in scope_globs):
+                candidates.add(rel_p)
+    for rel_p in sorted(candidates):
+        if rel_p == ".arc" or rel_p.startswith(ARC_DIR):
+            continue
+        full = os.path.join(root, rel_p)
+        if os.path.islink(full) or not os.path.isfile(full):
+            continue
+        with open(full, "rb") as fh:
+            raw = fh.read()
+        if b"\0" in raw[:8000]:
+            continue
+        label = rel_p.replace("\n", "\\n")
+        for lineno, line in enumerate(raw.decode("utf-8", "replace").splitlines(), 1):
+            for pat, rx in compiled:
+                if rx.search(line):
+                    print("%s:%d: forbidden pattern '%s' matched" % (label, lineno, pat))
+
+
+def required_checks(changed, summary, required):
+    names = sorted(set(read_list(required)))
+    source_exts = JS_LIKE + (".vue", ".svelte", ".go", ".py", ".pyi", ".rs", ".sh", ".kt", ".kts", ".java", ".swift", ".ets",
+                   ".c", ".cc", ".cpp", ".h", ".rb", ".cs", ".sql", ".toml", ".yaml", ".yml", ".json",
+                   ".css", ".scss", ".less", ".html", ".astro", ".proto", ".xml", ".ini", ".cfg", ".properties")
+    build_files = {"go.mod", "go.sum", "Cargo.lock", "Makefile", "CMakeLists.txt", "gradlew", ".env"}
+    authored = [p for p in read_list(changed)
+                if (p.lower().endswith(source_exts) or os.path.basename(p) in build_files) and not is_test_path(p)]
+    if authored and not names:
+        print("source changes have no declared required checks")
+    rows = []
+    with open(summary, encoding="utf-8") as fh:
+        for line in fh:
+            label, sep, verdict = line.strip().partition(": ")
+            if sep:
+                rows.append((label, verdict))
+    for name in names:
+        matches = [v for label, v in rows
+                   if label == name or ("(" not in name and label.split("(", 1)[0] == name)]
+        applicable = [v for v in matches if "no changed " not in v]
+        if not any(v == "PASS" for v in applicable) or any(v != "PASS" for v in applicable):
+            print(name + ": required current-run evidence is missing or not PASS")
 
 
 def changeset(root, base, files, untracked):
@@ -750,6 +895,7 @@ def analyze(root, base, baseline, outdir):
     untracked = set(zsplit(git(root, ["ls-files", "--others", "--exclude-standard", "-z"])))
     changed = changeset(root, base, files, untracked)
     write_list(os.path.join(outdir, "changed"), changed)
+    write_list(os.path.join(outdir, "deleted"), [p for p in changed if not os.path.lexists(os.path.join(root, p))])
     found = {"placeholders": [], "suppressions": [], "go_file_lines": [], "go_comments": [], "web_ui_a11y": []}
     iwen_style = None
     for path in changed:
@@ -900,6 +1046,8 @@ def red_inputs(root, cwd, argv):
     if not args:
         return ["test command has no executable after env"], opaque
     program = os.path.basename(args[0])
+    if sys.platform == "darwin" and program == "cargo":
+        issues.append("local Rust compilation is forbidden; run the test on the remote build host")
     python_command = bool(re.fullmatch(r"python[0-9.]*", program))
     shell_command = program in ("sh", "bash", "zsh", "ksh")
     pytest_command = program in ("pytest", "py.test") or python_command and any(args[n:n + 2] == ["-m", "pytest"] for n in range(1, len(args)))
@@ -959,14 +1107,36 @@ def red_inputs(root, cwd, argv):
     return issues, opaque
 
 
+def zero_tests_reported(text):
+    positive = re.search(r"[1-9][0-9]* (?:passed|failed|passing|pass|fail)\b|^--- FAIL:|^Ran [1-9][0-9]* tests?\b"
+                         r"|^ok\s+[^\n]*(?<!\[no tests to run\])$", text, re.M)
+    return bool(NO_TESTS.search(text) and not positive)
+
+
+def zero_tests(log):
+    with open(log, encoding="utf-8", errors="replace") as fh:
+        print(int(zero_tests_reported(fh.read())))
+
+
+def js_bun_test(manifest):
+    with open(manifest, encoding="utf-8") as fh:
+        script = json.load(fh).get("scripts", {}).get("test", "")
+    print(int(bool(re.match(r"^\s*bun\s+test(?:\s|$)", script))))
+
+
 def red_kind(text):
-    if NO_TESTS.search(text):
+    if zero_tests_reported(text):
         return "none"
     filtered = "\n".join(
         line for line in text.splitlines()
         if not line.lstrip().startswith(("=== RUN", "--- FAIL:", "--- PASS:"))
     )
-    return "build" if BUILD_ERROR.search(filtered) else "assertion"
+    if BUILD_ERROR.search(filtered):
+        return "build"
+    if re.search(r"\b(?:AssertionError|AssertionFailedError|AssertFailedException)\b"
+                 r"|(?m:^\s*E\s+assert\b|^--- FAIL:\s+(?:Test|Example|Fuzz)\w*|^FAIL:\s+test\w*)", text):
+        return "assertion"
+    return "runtime"
 
 
 def red_evidence(artdir, root, record):
@@ -1125,7 +1295,10 @@ def redplan(artdir, root, outdir):
     print(len(records), asserted, len(commands))
 
 
-COMMANDS = {"snapshot": snapshot, "head": head, "analyze": analyze, "pytests": pytests,
+COMMANDS = {"snapshot": snapshot, "head": head, "contract": contract, "required-checks": required_checks,
+            "validate-patterns": validate_patterns, "forbid-patterns": forbid_patterns,
+            "analyze": analyze, "pytests": pytests,
+            "zero-tests": zero_tests, "js-bun-test": js_bun_test,
             "redprep": redprep, "redrecord": redrecord, "redplan": redplan, "replay-kind": replay_kind}
 COMMANDS[sys.argv[1]](*sys.argv[2:])
 PY
@@ -1186,8 +1359,7 @@ empty_tree() { git hash-object -t tree /dev/null; }
 
 have() { command -v "$1" >/dev/null 2>&1; }
 
-# Rust runs wherever cargo is installed (including macOS).
-rust_compiles_here() { have cargo; }
+rust_compiles_here() { [ "$(uname -s)" != Darwin ] && have cargo; }
 
 run_tool() {
   local dir=$1
@@ -1214,6 +1386,14 @@ show_output() {
 
 tool_verdict() {
   if [ "$RC" -eq 0 ]; then
+    case $1 in
+      tests*)
+        if [ "$(py zero-tests "$TMP/out")" = 1 ]; then
+          emit "$1" NOT_RUN "zero tests executed"
+          return 0
+        fi
+        ;;
+    esac
     emit "$1" PASS
   elif [ "$RC" -eq 127 ]; then
     emit "$1" NOT_RUN "$2: command not found (exit 127)"
@@ -1598,7 +1778,7 @@ check_lint() {
 }
 
 js_verdict() {
-  if [ "$RC" -eq 0 ] && grep -Eq 'No test files found|No tests found' "$TMP/out"; then
+  if { [ "$RC" -eq 0 ] && grep -Eq 'No test files found|No tests found' "$TMP/out"; } || [ "$(py zero-tests "$TMP/out")" = 1 ]; then
     emit "tests(js$SFX)" NOT_RUN "no related tests found"
   else
     tool_verdict "tests(js$SFX)" "$1"
@@ -1606,7 +1786,10 @@ js_verdict() {
 }
 
 check_tests() {
-  local any=0 r m f
+  local any=0 unhandled=0 r m f
+  for f in ${CHANGED[@]+"${CHANGED[@]}"}; do
+    case $f in *.kt | *.kts | *.java | *.swift | *.ets | *.c | *.cc | *.cpp | *.h | *.rb | *.cs) unhandled=1 ;; esac
+  done
   group_by_marker gomod 1 "" go.mod
   for r in ${U_ROOTS[@]+"${U_ROOTS[@]}"}; do
     any=1
@@ -1632,8 +1815,16 @@ check_tests() {
     any=1
     sfx "$r"
     files_for_root "$r"
+    m=$(py js-bun-test "$ROOT/$r/package.json")
     if [ "$STRICT" -ne 1 ] && [ ${#R_EXIST[@]} -eq 0 ]; then
       emit "tests(js$SFX)" NOT_RUN "no changed JS/TS files"
+    elif [ "$m" = 1 ]; then
+      if have bun; then
+        run_tool "$ROOT/$r" env CI=true bun run test
+        js_verdict "bun run test"
+      else
+        emit "tests(js$SFX)" NOT_RUN "bun not installed for declared package test script"
+      fi
     elif find_node_bin "$r" vp; then
       if [ "$STRICT" -eq 1 ]; then
         run_tool "$ROOT/$r" env CI=true "$NODE_BIN" test run
@@ -1712,7 +1903,7 @@ check_tests() {
     fi
   done
 
-  if [ $any -eq 1 ]; then return 0; fi
+  if [ $any -eq 1 ] && [ $unhandled -eq 0 ]; then return 0; fi
   if [ -f "$ROOT/Makefile" ] && grep -q '^test:' "$ROOT/Makefile"; then
     if [ "$STRICT" -ne 1 ]; then
       emit "tests(make)" NOT_RUN "make test is a full suite; run with --strict"
@@ -1722,6 +1913,8 @@ check_tests() {
       run_tool "$ROOT" make test
       tool_verdict "tests(make)" "make test"
     fi
+  elif [ "$unhandled" -eq 1 ]; then
+    emit 'tests(native)' NOT_RUN "changed native source has no integrated test runner; obtain its owning runtime checks"
   else
     emit tests NOT_RUN "no test runner detected"
   fi
@@ -1800,11 +1993,20 @@ matches_glob() {
 }
 
 in_scope() {
-  local g
-  for g in ${SCOPE_GLOBS[@]+"${SCOPE_GLOBS[@]}"}; do
-    if matches_glob "$1" "$g"; then return 0; fi
-  done
-  return 1
+  local g matched=0
+  if [ ${#BASE_SCOPE_GLOBS[@]} -gt 0 ]; then
+    for g in ${BASE_SCOPE_GLOBS[@]+"${BASE_SCOPE_GLOBS[@]}"}; do
+      if matches_glob "$1" "$g"; then matched=1; break; fi
+    done
+    [ "$matched" -eq 1 ] || return 1
+  fi
+  if [ ${#SCOPE_GLOBS[@]} -gt 0 ]; then
+    for g in ${SCOPE_GLOBS[@]+"${SCOPE_GLOBS[@]}"}; do
+      if matches_glob "$1" "$g"; then return 0; fi
+    done
+    return 1
+  fi
+  [ ${#BASE_SCOPE_GLOBS[@]} -gt 0 ]
 }
 
 check_frozen() {
@@ -1839,8 +2041,12 @@ check_frozen() {
 
 check_scope() {
   local n=${#CHANGED[@]} f joined= i=0
-  if [ -n "$SCOPE_FILE" ]; then
-    load_scope
+  if [ -n "$SCOPE_FILE" ]; then load_scope; fi
+  if [ "$n" -gt 0 ] && [ ${#SCOPE_GLOBS[@]} -eq 0 ] && [ ${#BASE_SCOPE_GLOBS[@]} -eq 0 ]; then
+    emit scope FAIL "no declared scope; freeze --scope at start"
+    return 0
+  fi
+  if [ ${#SCOPE_GLOBS[@]} -gt 0 ] || [ ${#BASE_SCOPE_GLOBS[@]} -gt 0 ]; then
     OUTSIDE=()
     for f in ${CHANGED[@]+"${CHANGED[@]}"}; do
       if ! in_scope "$f"; then OUTSIDE+=("$f"); fi
@@ -1867,6 +2073,55 @@ check_scope() {
     list_capped "$TMP/list"
   else
     emit scope PASS
+  fi
+}
+
+check_deletions() {
+  local f allowed p
+  DELETED_OUTSIDE=()
+  while IFS= read -r -d '' f; do
+    allowed=0
+    for p in ${ALLOW_DELETE[@]+"${ALLOW_DELETE[@]}"}; do
+      if [ "$f" = "$p" ]; then allowed=1; break; fi
+    done
+    if [ "$allowed" -eq 0 ]; then DELETED_OUTSIDE+=("$f"); fi
+  done <"$TMP/deleted"
+  if [ ${#DELETED_OUTSIDE[@]} -gt 0 ]; then
+    emit deletions FAIL "deleted files lack exact --allow-delete authorization"
+    printf '%s\n' "${DELETED_OUTSIDE[@]}" >"$TMP/list"
+    list_capped "$TMP/list"
+  else
+    emit deletions PASS
+  fi
+}
+
+check_forbid_patterns() {
+  [ ${#FORBID_PATTERNS[@]} -gt 0 ] || return 0
+  : >"$TMP/effective-scope"
+  if [ ${#SCOPE_GLOBS[@]} -gt 0 ]; then
+    printf '%s\0' "${SCOPE_GLOBS[@]}" >"$TMP/effective-scope"
+  elif [ ${#BASE_SCOPE_GLOBS[@]} -gt 0 ]; then
+    printf '%s\0' "${BASE_SCOPE_GLOBS[@]}" >"$TMP/effective-scope"
+  fi
+  printf '%s\0' "${FORBID_PATTERNS[@]}" >"$TMP/forbid-patterns"
+  py forbid-patterns "$ROOT" "$TMP/changed" "$TMP/effective-scope" "$TMP/forbid-patterns" >"$TMP/forbid-hits"
+  if [ -s "$TMP/forbid-hits" ]; then
+    emit forbid-patterns FAIL "matched forbidden pattern(s)"
+    list_capped "$TMP/forbid-hits"
+  else
+    emit forbid-patterns PASS
+  fi
+}
+
+check_requirements() {
+  printf '%s\0' ${REQUIRED_CHECKS[@]+"${REQUIRED_CHECKS[@]}"} >"$TMP/required"
+  if [ ${#REQUIRED_CHECKS[@]} -eq 0 ]; then : >"$TMP/required"; fi
+  py required-checks "$TMP/changed" "$TMP/summary" "$TMP/required" >"$TMP/required-failures"
+  if [ -s "$TMP/required-failures" ]; then
+    emit required-checks FAIL "declared required checks did not pass"
+    list_capped "$TMP/required-failures"
+  else
+    emit required-checks PASS
   fi
 }
 
@@ -1915,7 +2170,21 @@ cmd_start() {
   if [ -z "$head" ]; then head=none; fi
   branch=$(git symbolic-ref --short -q HEAD 2>/dev/null || true)
   mkdir -p "$ARTDIR"
-  count=$(py snapshot "$ROOT" "$ARTDIR" "$head" "$branch" "$SLUG" "$BASELINE")
+  SCOPE_GLOBS=()
+  if [ -n "$SCOPE_FILE" ]; then
+    load_scope
+    [ ${#SCOPE_GLOBS[@]} -gt 0 ] || die "scope file is empty"
+  fi
+  : >"$TMP/start-scope"
+  : >"$TMP/start-required"
+  : >"$TMP/start-forbid"
+  if [ ${#SCOPE_GLOBS[@]} -gt 0 ]; then printf '%s\0' "${SCOPE_GLOBS[@]}" >"$TMP/start-scope"; fi
+  if [ ${#REQUIRED_CHECKS[@]} -gt 0 ]; then printf '%s\0' "${REQUIRED_CHECKS[@]}" >"$TMP/start-required"; fi
+  if [ ${#FORBID_PATTERNS[@]} -gt 0 ]; then
+    printf '%s\0' "${FORBID_PATTERNS[@]}" >"$TMP/start-forbid"
+    py validate-patterns "$TMP/start-forbid"
+  fi
+  count=$(py snapshot "$ROOT" "$ARTDIR" "$head" "$branch" "$SLUG" "$BASELINE" "$TMP/start-scope" "$TMP/start-required" "$TMP/start-forbid" "$DELIVERY_CEILING")
   say "baseline: recorded $(rel "$BASELINE") (head $(short "$head"), $count pre-existing dirty or untracked file(s))"
 }
 
@@ -1984,6 +2253,8 @@ cmd_red() {
   say "red: recorded $(rel "$record") (exit $RC, kind $kind)"
   if [ "$kind" = build ]; then
     say "red: the failure is a build or import error, not an assertion: add the minimal signature stub (--allow <path>) and run red again"
+  elif [ "$kind" = runtime ]; then
+    say "red: preserved a runtime/harness failure; it is not assertion evidence for the reported behavior"
   fi
   show_output
 }
@@ -2012,6 +2283,13 @@ cmd_check() {
   if [ "$STRICT" -eq 1 ]; then mode=strict; fi
 
   py analyze "$ROOT" "$base" "$bl_arg" "$TMP"
+  BASE_SCOPE_GLOBS=() SCOPE_GLOBS=()
+  if [ -n "$bl_arg" ]; then
+    py contract "$bl_arg" "$TMP"
+    while IFS= read -r -d '' f; do BASE_SCOPE_GLOBS+=("$f"); done <"$TMP/frozen-scope"
+    while IFS= read -r -d '' f; do REQUIRED_CHECKS+=("$f"); done <"$TMP/frozen-required_checks"
+    while IFS= read -r -d '' f; do FORBID_PATTERNS+=("$f"); done <"$TMP/frozen-forbid_patterns"
+  fi
   CHANGED=()
   while IFS= read -r -d '' f; do CHANGED+=("$f"); done <"$TMP/changed"
 
@@ -2028,6 +2306,9 @@ cmd_check() {
   check_red
   check_frozen
   check_scope
+  check_forbid_patterns
+  check_deletions
+  check_requirements
 
   write_report
   say "# summary: $FAIL_N FAIL, $NOT_RUN_N NOT_RUN, $WARN_N WARN"
@@ -2050,9 +2331,10 @@ main() {
     start | check | red) ;;
     *) die "unknown command: $CMD (try --help)" ;;
   esac
-  TASK= FORCE=0 STRICT=0 MAX_FILES=20 SCOPE_FILE= REQUIRE_RED=0
+  TASK= FORCE=0 STRICT=0 MAX_FILES=20 SCOPE_FILE= REQUIRE_RED=0 DELIVERY_CEILING=
   ALLOW=()
-  FROZEN=()
+  ALLOW_DELETE=() REQUIRED_CHECKS=()
+  FROZEN=() FORBID_PATTERNS=()
   RED_CMD=()
   while [ $# -gt 0 ]; do
     case $1 in
@@ -2082,9 +2364,22 @@ main() {
         shift 2
         ;;
       --scope)
-        [ "$CMD" = check ] || die "--scope is only valid for check"
+        [ "$CMD" = start ] || [ "$CMD" = check ] || die "--scope is only valid for start/check"
         [ $# -ge 2 ] || die "--scope needs a file"
         SCOPE_FILE=$2
+        shift 2
+        ;;
+      --require-check)
+        [ "$CMD" = start ] || [ "$CMD" = check ] || die "--require-check is only valid for start/check"
+        [ $# -ge 2 ] && [ -n "$2" ] || die "--require-check needs a name"
+        REQUIRED_CHECKS+=("$2")
+        shift 2
+        ;;
+      --allow-delete)
+        [ "$CMD" = check ] || die "--allow-delete is only valid for check"
+        [ $# -ge 2 ] && [ -n "$2" ] || die "--allow-delete needs a path"
+        case $2 in /* | .. | ../* | */../* | */..) die "deletion path must stay inside the repo" ;; esac
+        ALLOW_DELETE+=("${2#./}")
         shift 2
         ;;
       --frozen)
@@ -2096,6 +2391,35 @@ main() {
       --frozen=*)
         [ "$CMD" = check ] || die "--frozen is only valid for check"
         FROZEN+=("${1#*=}")
+        shift
+        ;;
+      --forbid-pattern)
+        [ "$CMD" = start ] || [ "$CMD" = check ] || die "--forbid-pattern is only valid for start/check"
+        [ $# -ge 2 ] && [ -n "$2" ] || die "--forbid-pattern needs a regex"
+        FORBID_PATTERNS+=("$2")
+        shift 2
+        ;;
+      --forbid-pattern=*)
+        [ "$CMD" = start ] || [ "$CMD" = check ] || die "--forbid-pattern is only valid for start/check"
+        [ -n "${1#*=}" ] || die "--forbid-pattern needs a regex"
+        FORBID_PATTERNS+=("${1#*=}")
+        shift
+        ;;
+      --delivery-ceiling)
+        [ "$CMD" = start ] || [ "$CMD" = check ] || die "--delivery-ceiling is only valid for start/check"
+        [ $# -ge 2 ] && [ -n "$2" ] || die "--delivery-ceiling needs a stage"
+        case $2 in
+          edit_only | commit | push | pr_open | pr_merge | deploy) DELIVERY_CEILING=$2 ;;
+          *) die "invalid --delivery-ceiling: $2 (expected edit_only|commit|push|pr_open|pr_merge|deploy)" ;;
+        esac
+        shift 2
+        ;;
+      --delivery-ceiling=*)
+        [ "$CMD" = start ] || [ "$CMD" = check ] || die "--delivery-ceiling is only valid for start/check"
+        case ${1#*=} in
+          edit_only | commit | push | pr_open | pr_merge | deploy) DELIVERY_CEILING=${1#*=} ;;
+          *) die "invalid --delivery-ceiling: ${1#*=} (expected edit_only|commit|push|pr_open|pr_merge|deploy)" ;;
+        esac
         shift
         ;;
       --allow)
