@@ -25,17 +25,17 @@ Skills/
 │   │   ├── harmonyos.md      # ArkTS/ArkUI Stage, API 24 baseline & TS migration
 │   │   ├── apple-native.md   # Swift/SwiftUI (iOS, iPadOS, macOS, visionOS) & HIG
 │   │   └── cnb.md            # CNB (.cnb.yml) pipelines, PR line review & CLI
-│   ├── arc-plan/             # Explore code (arc idx) + vet deps + lean docs/TLA+/Quint scaffold + R1-R22 closure & waves
+│   ├── arc-plan/             # Explore code (arc idx) + vet deps + fine-grained 00-11 docs/ & zero-inference parallel leaf cards + R1-R22/TLA+/Quint & waves
 │   ├── arc-code/             # Implement, repair, refactor/DB migrations (references/refactor-and-db.md) & UI + gate.sh
 │   ├── arc-verify/           # 34-technique polyglot verification (--profile fast|standard|deep) + TLA+/Quint formal + 6D Storyline + arc.db receipts
 │   ├── arc-audit/            # 4-submode AI review: design, accept (Browser/GUI SOP + acceptance_bundle.py), domain-scoped sec-cost & arch-ui
 │   ├── check/                # Gate-verified Git, pre-push 3-table ledger (push_summary.py), PR, release & CNB (references/)
 │   └── lazycat/              # Workspace-only (~/Documents/Code/Lazycat): intake -> boundary -> <=12MB LPK ship (references/manifest-spec.md) & update
-├── docs/                     # On-demand standard docs (00/01/02/03/07/10) + repo engineering guides
+├── docs/                     # Fine-grained 00-11 docs taxonomy (bootstrap/init/add-leaf/check --strict-cards) + repo engineering guides
 ├── hosts/                    # Host profiles & adapters (claude, codex, grok, gemini, cursor)
 ├── tests/                    # Automated pytest regression suites for gate.sh, arc-wave, docs_scaffold, push_summary & sync.sh
 ├── tools/                    # Go CLIs: arc, arc-idx, arc-verify
-└── scripts/                  # sync.sh (installer & verifier), install_arc.sh & arc-wave.py
+└── scripts/                  # sync.sh (installer & verifier), install_arc.sh & arc-wave.py (wave planner + zero-residue parallel worktree spawn/merge/land/check)
 ```
 
 ## Install & Verify
@@ -44,7 +44,7 @@ Skills/
 bash scripts/sync.sh                  # Sync 5 global skills + allowed externals to 5 hosts, lazycat -> ~/Documents/Code/Lazycat, catalog -> ~/.agents/catalog
 bash scripts/sync.sh --prune-extra    # Also archive unlisted/extra skills to ~/.agents/skills-backup-<ts>
 bash scripts/sync.sh --check          # Verify frontmatter, openai.yaml bounds, links, 14 scripts & all host roots
-python3 skills/arc-plan/scripts/docs_scaffold.py check --repo .   # Validate on-demand docs/ indexes & relative links
+python3 skills/arc-plan/scripts/docs_scaffold.py check --repo .   # Validate fine-grained docs/ indexes, recursive links & leaf-card sync
 python3 skills/check/scripts/push_summary.py --repo .             # Generate pre-push Added/Deleted/Modified 3-table ledger
 .venv/bin/python -m pytest -q                                     # Run Python skill script & gate regression tests
 ```

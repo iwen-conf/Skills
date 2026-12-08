@@ -327,6 +327,192 @@ def read_delivery_ceiling(
     return None, None
 
 
+def resolve_primary_repo_root(root: Path) -> Path:
+    rc, gdir_raw, _ = run_git(root, ["rev-parse", "--git-common-dir"])
+    if rc == 0 and gdir_raw.strip():
+        gdir = Path(gdir_raw.strip())
+        if not gdir.is_absolute():
+            gdir = (root / gdir).resolve()
+        else:
+            gdir = gdir.resolve()
+        if gdir.name == ".git":
+            return gdir.parent.resolve()
+    return root.resolve()
+
+
+def _worktree_dirty_paths(wt_path: Path) -> list[str]:
+    rc, raw, _ = run_git_bytes(wt_path, ["status", "--porcelain=v1", "-z", "-uall"])
+    if rc != 0:
+        return []
+    fields = raw.split(b"\0")
+    paths: list[str] = []
+    i = 0
+    while i < len(fields):
+        rec = fields[i]
+        i += 1
+        if len(rec) < 4:
+            continue
+        xy = rec[:2].decode("ascii", "replace")
+        p = os.fsdecode(rec[3:])
+        if "R" in xy or "C" in xy:
+            i += 1
+        if p == ".arc" or p.startswith(".arc/"):
+            continue
+        paths.append(p)
+    return paths
+
+
+def inspect_worktree_residue(
+    root: Path, target_sha: str, target_label: str
+) -> list[dict[str, str]]:
+    issues: list[dict[str, str]] = []
+    primary_root = resolve_primary_repo_root(root)
+    rc_wt, wt_raw, _ = run_git(primary_root, ["worktree", "list", "--porcelain"])
+    entries: list[dict[str, Any]] = []
+    cur: dict[str, Any] | None = None
+    if rc_wt == 0 and wt_raw:
+        for ln in wt_raw.splitlines():
+            if ln.startswith("worktree "):
+                if cur is not None:
+                    entries.append(cur)
+                cur = {
+                    "path": Path(ln.split(" ", 1)[1].strip()),
+                    "head": "",
+                    "branch": "",
+                    "prunable": False,
+                }
+            elif cur is None:
+                continue
+            elif ln.startswith("HEAD "):
+                cur["head"] = ln.split(" ", 1)[1].strip()
+            elif ln.startswith("branch "):
+                ref = ln.split(" ", 1)[1].strip()
+                cur["branch"] = (
+                    ref[len("refs/heads/") :] if ref.startswith("refs/heads/") else ref
+                )
+            elif ln.startswith("prunable"):
+                cur["prunable"] = True
+        if cur is not None:
+            entries.append(cur)
+
+    for wt in entries:
+        wt_p: Path = wt["path"]
+        try:
+            wt_resolved = wt_p.resolve()
+        except OSError:
+            wt_resolved = wt_p
+        if wt_resolved == primary_root:
+            continue
+        wt_branch = str(wt.get("branch") or "DETACHED")
+        wt_head = str(wt.get("head") or "")
+        if wt.get("prunable") or not wt_p.is_dir():
+            issues.append(
+                {
+                    "kind": "stale_worktree",
+                    "target": str(wt_p),
+                    "detail": f"stale worktree '{wt_p}' ({wt_branch}); run 'git worktree prune'",
+                }
+            )
+            continue
+        dirty = _worktree_dirty_paths(wt_p)
+        if dirty:
+            issues.append(
+                {
+                    "kind": "dirty_worktree",
+                    "target": str(wt_p),
+                    "detail": f"worktree '{wt_p}' ({wt_branch}) has {len(dirty)} uncommitted file(s): {dirty[:5]}",
+                }
+            )
+        if wt_head and target_sha:
+            rc_anc, _, _ = run_git(
+                primary_root, ["merge-base", "--is-ancestor", wt_head, target_sha]
+            )
+            if rc_anc != 0:
+                issues.append(
+                    {
+                        "kind": "unmerged_worktree",
+                        "target": str(wt_p),
+                        "detail": (
+                            f"worktree '{wt_p}' ({wt_branch} @ {wt_head[:8]}) "
+                            f"has unmerged commit(s) NOT in '{target_label}'"
+                        ),
+                    }
+                )
+        issues.append(
+            {
+                "kind": "lingering_worktree",
+                "target": str(wt_p),
+                "detail": f"linked worktree '{wt_p}' ({wt_branch}) still exists; merge and remove before delivery",
+            }
+        )
+
+    tracked_branches: dict[str, str] = {}
+    rc_refs, refs_raw, _ = run_git(
+        primary_root,
+        [
+            "for-each-ref",
+            "--format=%(refname:short)\t%(objectname)",
+            "refs/heads/arc/",
+        ],
+    )
+    if rc_refs == 0 and refs_raw:
+        for ln in refs_raw.splitlines():
+            parts = ln.split("\t", 1)
+            if len(parts) == 2 and parts[0].strip():
+                tracked_branches[parts[0].strip()] = parts[1].strip()
+
+    wt_root = primary_root / ".arc" / "worktrees"
+    if wt_root.is_dir():
+        for mp in sorted(wt_root.glob("*/manifest.json")):
+            try:
+                mdata = json.loads(mp.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            cand_branches = [str(mdata.get("integration_branch") or "")]
+            cand_branches.extend(
+                str(e.get("branch") or "") for e in (mdata.get("worktrees") or [])
+            )
+            for br in cand_branches:
+                if not br or br == target_label or br in tracked_branches:
+                    continue
+                rc_br, br_sha, _ = run_git(
+                    primary_root, ["rev-parse", "--verify", f"refs/heads/{br}"]
+                )
+                if rc_br == 0 and br_sha.strip():
+                    tracked_branches[br] = br_sha.strip()
+
+    for br, br_sha in sorted(tracked_branches.items()):
+        if br == target_label:
+            continue
+        if target_sha:
+            rc_anc, _, _ = run_git(
+                primary_root, ["merge-base", "--is-ancestor", br, target_sha]
+            )
+            if rc_anc != 0:
+                issues.append(
+                    {
+                        "kind": "unmerged_branch",
+                        "target": br,
+                        "detail": (
+                            f"temporary branch '{br}' (@ {br_sha[:8]}) has unmerged commit(s) "
+                            f"NOT in '{target_label}'; run 'arc-wave worktree land'"
+                        ),
+                    }
+                )
+                continue
+        issues.append(
+            {
+                "kind": "lingering_branch",
+                "target": br,
+                "detail": (
+                    f"merged temporary branch '{br}' still exists; "
+                    f"run 'arc-wave worktree land' or 'git branch -d {br}'"
+                ),
+            }
+        )
+    return issues
+
+
 def collect_summary(
     root: Path,
     base_arg: str | None,
@@ -428,6 +614,7 @@ def collect_summary(
         files.sort(key=lambda x: x["path"])
 
     ceiling, ceiling_task = read_delivery_ceiling(root, task_arg, branch)
+    worktree_residue = inspect_worktree_residue(root, head_sha, branch)
     return {
         "repo_root": str(root),
         "mode": mode,
@@ -440,6 +627,7 @@ def collect_summary(
         "push_remotes": push_remotes,
         "delivery_ceiling": ceiling,
         "delivery_ceiling_task": ceiling_task,
+        "worktree_residue": worktree_residue,
         "dirty_count": len(dirty_files),
         "commits": commits,
         "totals": {
@@ -516,6 +704,17 @@ def render_markdown(data: dict[str, Any]) -> str:
     if data["dirty_count"] and data["mode"] != "worktree":
         lines.append(
             f"- **工作区提示**: 当前有 `{data['dirty_count']}` 条未提交变更未包含在本次 commit 区间内（可传 `--worktree` 预览）。"
+        )
+    if data.get("worktree_residue"):
+        lines.extend(
+            [
+                "",
+                "### Worktree 与分支残留告警（必须全部合并并清理归零后方可提交/推送）",
+                *(
+                    f"- [{item['kind']}] {item['detail']}"
+                    for item in data["worktree_residue"]
+                ),
+            ]
         )
     if data["commits"]:
         lines.extend(["", "### 待推送提交", *(f"- `{c}`" for c in data["commits"])])
@@ -628,6 +827,20 @@ def main() -> int:
                 file=sys.stderr,
             )
             return 1
+    residue = data.get("worktree_residue") or []
+    if (
+        ns.require_stage
+        and STAGE_RANKS[ns.require_stage] >= STAGE_RANKS["commit"]
+        and residue
+    ):
+        print(
+            f"push_summary: BLOCKED: found {len(residue)} unmerged or lingering worktree/branch residue item(s); "
+            "merge into target branch and remove worktrees before delivery:",
+            file=sys.stderr,
+        )
+        for item in residue:
+            print(f"  - [{item['kind']}] {item['detail']}", file=sys.stderr)
+        return 1
     if ns.json:
         print(json.dumps(data, ensure_ascii=False, indent=2))
     else:

@@ -8,6 +8,7 @@ On-demand companion to [contract.md](./contract.md). Load when resolving branch 
 - Translate `ours`/`theirs`, "use master", replacement, and cleanup into concrete **user/caller effects** before presenting a choice.
 - Honor an already selected strategy while preserving requirements it did not revoke; report any incompatible capability explicitly instead of silently choosing whole files.
 - Backups prove recoverability only—never permission to retire behavior or runtime equivalence.
+- **Zero Worktree & Branch Residue (`严禁残留未合并 Worktree 与临时分支`)**: Every secondary `git worktree` and temporary `arc/*` branch created during parallel execution MUST be gate-verified, merged into `arc/<campaign>/integrate` (`arc-wave worktree merge`, auto-deleting merged leaf worktrees and leaf branches), and after final audit/acceptance **landed into the target branch and deleted** (`arc-wave worktree land` + `arc-wave worktree check`). Never leave uncommitted worktree edits or unmerged branch commits stranded behind; `gate.sh check` (`delivery_ceiling >= commit`) and `push_summary.py --require-stage` hard-block delivery on any residue.
 
 ## 2. Deletion & Behavior-Preserving Migration
 

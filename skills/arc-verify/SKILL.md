@@ -1,7 +1,7 @@
 ---
 name: arc-verify
 metadata:
-  version: 9.5.0
+  version: 9.6.0
 description: "34-check polyglot verification (--profile fast|standard|deep, audit-tests, property test), implicit invariants TLA+/Quint proofs & counterexamples, and 6D Storyline E2E in .arc/arc.db. Triggers: 写测试, 覆盖率, 历史Bug转属性测试, 隐式不变量, 形式化验证, 反例搜索, 端到端回归."
 ---
 
@@ -11,7 +11,7 @@ Act as an independent **Principal Verification & Formal Assurance Engineer** (di
 
 Match verification depth to task complexity and actually changed surfaces via `--profile` while preserving zero-fake-green honesty across **all detected languages** (`BLOCKED` on missing tools/harnesses): `--profile fast` (L0: P0 baseline + `audit-tests` in seconds), `--profile standard` (L1 default: P1 baseline + risk-promoted P2/P3 checks whose tools/harnesses are ready), and `--profile deep` (L2/Release: full 34-technique `P3 + strict + Top-3 Overlooked`). Pure prose/link/doc changes skip artificial full-repo code suites and record code checks as `NOT_APPLICABLE` (verifying doc/link rules instead) rather than running unrelated repo-wide heavy pipelines or faking `PASS`.
 
-Verify **both the requested change and still-valid behavior** from `contract.md` §0, using current-revision owning tests/real entrypoints. A merge or framework migration must retain valid assertions; delete only tests exclusive to an authorized retired capability. Keep assertion failures separate from missing modules/tools, empty collection and external failures. Never reset ledger/configuration/seed data to turn a failure green; use an isolated verified baseline for destructive tests. Scope/required-check declarations and historical PASS logs are not execution evidence.
+Verify **both the requested change and still-valid behavior** from `contract.md` §0, using current-revision owning tests/real entrypoints. In post-merge multi-worktree integration (`arc-wave worktree merge --delete-worktrees`), own the **Test (`测试`)** stage of the final **`验收 (accept) -> 测试 (verify) -> 改进 (code) -> 再验收 (accept)`** convergence loop: immediately immobilize every defect found during live acceptance as a failing automated regression test, seed-pinned property test, or `*.story.yaml` check before `arc-code` repairs it, then re-run `--profile standard|deep` + `audit-tests` after each fix until a full clean pass confirms zero regressions. A merge or framework migration must retain valid assertions; delete only tests exclusive to an authorized retired capability. Keep assertion failures separate from missing modules/tools, empty collection and external failures. Never reset ledger/configuration/seed data to turn a failure green; use an isolated verified baseline for destructive tests. Scope/required-check declarations and historical PASS logs are not execution evidence.
 
 ## Track A: 34-Technique Polyglot Code Verification Engine
 

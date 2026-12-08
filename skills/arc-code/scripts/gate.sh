@@ -112,6 +112,8 @@ PLACEHOLDER = [(None, re.compile(p)) for p in (
     r"(?://|#|/\*|<!--)\s*(?:\.\.\.|\u2026)",
     r"(?i)(?://|#|/\*|<!--)\s*(?:\.\.\.\s*)?(?:existing code|rest of (?:the )?"
     r"(?:code|file|implementation|function|method|class|logic))\b",
+    r"(?://|#|/\*|<!--)\s*(?:(?:\.\.\.|\u2026)\s*)?(?:其余|其他|剩余|以下|原有|此处)(?:代码|逻辑|实现|内容|部分|字段)(?:保持)?(?:不变|省略|略)",
+    r"(?://|#|/\*|<!--)\s*省略(?:其余|其他|后续|上述|中间)(?:代码|逻辑|实现|内容)",
 )]
 SUPPRESSION = [(None, re.compile(p)) for p in (
     r"//\s*nolint\b",
@@ -236,24 +238,92 @@ def go_type_block_lines(code_lines):
     return in_block
 
 
-def find_go_weak_type(code_line, in_type_block):
+GO_DYNAMIC_MAP_ALIAS = re.compile(r"\b(?:gin\.H|echo\.Map|fiber\.Map|logrus\.Fields)\b")
+GO_TYPE_PARAM_HEAD = re.compile(
+    r"^\s*(?:type\s+[A-Za-z_][A-Za-z0-9_]*|func\s+(?:\([^)]*\)\s*)?[A-Za-z_][A-Za-z0-9_]*)\s*\["
+)
+GO_GROUP_TYPE_PARAM_HEAD = re.compile(r"^\s*(?!map\b)[A-Za-z_][A-Za-z0-9_]*\s*\[")
+GO_PARAM_ANY_CLAUSE = re.compile(
+    r"^(\s*[A-Za-z_][A-Za-z0-9_]*(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*)*\s+)(any)(\s*)$"
+)
+GO_BARE_CTX_WITH_VALUE = re.compile(r"\bcontext\.WithValue\s*\(")
+GO_BARE_CTX_VALUE = re.compile(r"(?:\bctx\b|\.Context\(\s*\))\.Value\s*\(")
+GO_PRIMITIVE_CTX_KEY = re.compile(
+    r'\bcontext\.WithValue\s*\([^,]+,\s*(?:"[^"]*"|`[^`]*`|-?\d+|true|false)\s*,'
+)
+
+
+def is_go_ctxkey_path(path):
+    norm = "/" + path.replace("\\", "/").lower()
+    return ("/ctxkey/" in norm) or norm.endswith(("/ctxkey.go", "/ctxkey_test.go"))
+
+
+def mask_go_type_param_constraints(code_line, in_type_block):
+    m = GO_TYPE_PARAM_HEAD.match(code_line)
+    if m is None and in_type_block:
+        m = GO_GROUP_TYPE_PARAM_HEAD.match(code_line)
+    if m is None:
+        return code_line
+    open_idx = m.end() - 1
+    depth = 0
+    close_idx = -1
+    clauses = []
+    cstart = open_idx + 1
+    for idx in range(open_idx, len(code_line)):
+        ch = code_line[idx]
+        if ch == "[":
+            depth += 1
+        elif ch == "]":
+            depth -= 1
+            if depth == 0:
+                clauses.append((cstart, idx))
+                close_idx = idx
+                break
+        elif ch == "," and depth == 1:
+            clauses.append((cstart, idx))
+            cstart = idx + 1
+    if close_idx < 0:
+        return code_line
+    chars = list(code_line)
+    for cs, ce in clauses:
+        cm = GO_PARAM_ANY_CLAUSE.match(code_line[cs:ce])
+        if cm:
+            any_start = cs + cm.start(2)
+            for k in range(any_start, any_start + 3):
+                chars[k] = " "
+    return "".join(chars)
+
+
+def find_go_weak_type(code_line, in_type_block, raw_line="", path="", iwen_style=True):
     if GO_EMPTY_IFACE.search(code_line):
         return "interface{}"
-    for m in re.finditer(r"\bany\b", code_line):
+    dyn_map = GO_DYNAMIC_MAP_ALIAS.search(code_line)
+    if dyn_map:
+        return dyn_map.group(0) + " dynamic map alias (use named struct DTO)"
+    raw_no_comment = raw_line.split("//", 1)[0] if raw_line else ""
+    if raw_no_comment and GO_PRIMITIVE_CTX_KEY.search(raw_no_comment):
+        return "primitive/string key in context.WithValue (use typed pkg/ctxkey.Key[T])"
+    if iwen_style and path and not is_go_ctxkey_path(path):
+        if GO_BARE_CTX_WITH_VALUE.search(code_line):
+            return "bare context.WithValue outside pkg/ctxkey (use typed ctxkey.Key[T].With)"
+        if GO_BARE_CTX_VALUE.search(code_line):
+            return "bare ctx.Value(...) outside pkg/ctxkey (use typed ctxkey.Key[T].From)"
+    scan_line = mask_go_type_param_constraints(code_line, in_type_block)
+    for m in re.finditer(r"\bany\b", scan_line):
         start, end = m.start(), m.end()
-        before = code_line[:start]
-        after = code_line[end:]
+        before = scan_line[:start]
+        after = scan_line[end:]
         if before.endswith("."):
             continue
         if re.match(r"^\s*:?=(?!=)", after) and not re.search(r"^\s*type\b.*=\s*$", before):
             continue
-        if GO_VAR_ANY_DECL.search(code_line[max(0, start - 16):end]):
+        if GO_VAR_ANY_DECL.search(scan_line[max(0, start - 16):end]):
             continue
-        if GO_FUNC_ANY_DECL.search(code_line[max(0, start - 16):min(len(code_line), end + 8)]):
+        if GO_FUNC_ANY_DECL.search(scan_line[max(0, start - 16):min(len(scan_line), end + 8)]):
             continue
         return "any"
-    if GO_INLINE_IFACE.search(code_line):
-        if GO_NAMED_IFACE.match(code_line) or (in_type_block and GO_GROUP_NAMED_IFACE.match(code_line)):
+    if GO_INLINE_IFACE.search(scan_line):
+        if GO_NAMED_IFACE.match(scan_line) or (in_type_block and GO_GROUP_NAMED_IFACE.match(scan_line)):
             return None
         return "inline interface{...}"
     return None
@@ -967,7 +1037,7 @@ def analyze(root, base, baseline, outdir):
                         found["suppressions"].append("%s:%d: %s" % (label, number, match.group(0).strip()[:60]))
                         break
             if go_code_lines is not None and 1 <= number <= len(go_code_lines):
-                weak_hit = find_go_weak_type(go_code_lines[number - 1], go_type_blocks[number - 1])
+                weak_hit = find_go_weak_type(go_code_lines[number - 1], go_type_blocks[number - 1], text, path, bool(iwen_style))
                 if weak_hit is not None:
                     found["suppressions"].append("%s:%d: forbidden Go weak/dynamic type (%s)" % (label, number, weak_hit))
     for key in found:
@@ -1295,8 +1365,108 @@ def redplan(artdir, root, outdir):
     print(len(records), asserted, len(commands))
 
 
+def worktree_residue(root, out):
+    issues = []
+    primary = os.path.realpath(root)
+    head_p = subprocess.run(["git", "rev-parse", "--verify", "HEAD^{commit}"], cwd=root, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    head_sha = head_p.stdout.decode("utf-8", "replace").strip() if head_p.returncode == 0 else ""
+    br_p = subprocess.run(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=root, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    target_label = br_p.stdout.decode("utf-8", "replace").strip() if br_p.returncode == 0 else "HEAD"
+    wt_p = subprocess.run(["git", "worktree", "list", "--porcelain"], cwd=root, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    entries = []
+    cur = None
+    if wt_p.returncode == 0:
+        for ln in wt_p.stdout.decode("utf-8", "replace").splitlines():
+            if ln.startswith("worktree "):
+                if cur is not None:
+                    entries.append(cur)
+                cur = {"path": ln.split(" ", 1)[1].strip(), "head": "", "branch": "", "prunable": False}
+            elif cur is None:
+                continue
+            elif ln.startswith("HEAD "):
+                cur["head"] = ln.split(" ", 1)[1].strip()
+            elif ln.startswith("branch "):
+                ref = ln.split(" ", 1)[1].strip()
+                cur["branch"] = ref[11:] if ref.startswith("refs/heads/") else ref
+            elif ln.startswith("prunable"):
+                cur["prunable"] = True
+        if cur is not None:
+            entries.append(cur)
+    for wt in entries:
+        wp = wt["path"]
+        if os.path.realpath(wp) == primary:
+            continue
+        wb = wt["branch"] or "DETACHED"
+        if wt["prunable"] or not os.path.isdir(wp):
+            issues.append("stale_worktree: %s (%s)" % (wp, wb))
+            continue
+        st = subprocess.run(["git", "status", "--porcelain=v1", "-z", "-uall"], cwd=wp, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        dirty = []
+        if st.returncode == 0:
+            flds = st.stdout.split(b"\0")
+            idx = 0
+            while idx < len(flds):
+                rec = flds[idx]
+                idx += 1
+                if len(rec) < 4:
+                    continue
+                xy = rec[:2].decode("ascii", "replace")
+                rp = os.fsdecode(rec[3:])
+                if "R" in xy or "C" in xy:
+                    idx += 1
+                if rp == ".arc" or rp.startswith(ARC_DIR):
+                    continue
+                dirty.append(rp)
+        if dirty:
+            issues.append("dirty_worktree: %s (%s) has %d uncommitted file(s): %s" % (wp, wb, len(dirty), ", ".join(dirty[:5])))
+        if wt["head"] and head_sha:
+            anc = subprocess.run(["git", "merge-base", "--is-ancestor", wt["head"], head_sha], cwd=root, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if anc.returncode != 0:
+                issues.append("unmerged_worktree: %s (%s @ %s) not merged into %s" % (wp, wb, wt["head"][:8], target_label))
+        issues.append("lingering_worktree: %s (%s) still exists on disk" % (wp, wb))
+
+    tracked = {}
+    refs_p = subprocess.run(["git", "for-each-ref", "--format=%(refname:short)\t%(objectname)", "refs/heads/arc/"], cwd=root, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    if refs_p.returncode == 0:
+        for ln in refs_p.stdout.decode("utf-8", "replace").splitlines():
+            parts = ln.split("\t", 1)
+            if len(parts) == 2 and parts[0].strip():
+                tracked[parts[0].strip()] = parts[1].strip()
+    wt_root = os.path.join(root, ".arc", "worktrees")
+    if os.path.isdir(wt_root):
+        for name in sorted(os.listdir(wt_root)):
+            mp = os.path.join(wt_root, name, "manifest.json")
+            if not os.path.isfile(mp):
+                continue
+            try:
+                with open(mp, encoding="utf-8") as fh:
+                    mdata = json.load(fh)
+            except (OSError, ValueError):
+                continue
+            cands = [mdata.get("integration_branch") or ""] + [e.get("branch") or "" for e in (mdata.get("worktrees") or [])]
+            for br in cands:
+                if not br or br == target_label or br in tracked:
+                    continue
+                rp = subprocess.run(["git", "rev-parse", "--verify", "refs/heads/" + br], cwd=root, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                if rp.returncode == 0 and rp.stdout.strip():
+                    tracked[br] = rp.stdout.decode("utf-8", "replace").strip()
+    for br, sha in sorted(tracked.items()):
+        if br == target_label:
+            continue
+        if head_sha:
+            anc = subprocess.run(["git", "merge-base", "--is-ancestor", br, head_sha], cwd=root, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if anc.returncode != 0:
+                issues.append("unmerged_branch: %s (@ %s) not merged into %s" % (br, sha[:8], target_label))
+                continue
+        issues.append("lingering_branch: merged temporary branch %s not deleted" % br)
+    with open(out, "w", encoding="utf-8") as fh:
+        for line in issues:
+            fh.write(line + "\n")
+
+
 COMMANDS = {"snapshot": snapshot, "head": head, "contract": contract, "required-checks": required_checks,
             "validate-patterns": validate_patterns, "forbid-patterns": forbid_patterns,
+            "worktree-residue": worktree_residue,
             "analyze": analyze, "pytests": pytests,
             "zero-tests": zero_tests, "js-bun-test": js_bun_test,
             "redprep": redprep, "redrecord": redrecord, "redplan": redplan, "replay-kind": replay_kind}
@@ -2113,6 +2283,50 @@ check_forbid_patterns() {
   fi
 }
 
+check_worktrees() {
+  local eff_ceiling git_dir git_common is_linked=0 req_wt=0 r
+  eff_ceiling=${DELIVERY_CEILING:-${FROZEN_DELIVERY_CEILING:-}}
+  git_dir=$(git rev-parse --path-format=absolute --git-dir 2>/dev/null || git rev-parse --git-dir 2>/dev/null || true)
+  git_common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null || git rev-parse --git-common-dir 2>/dev/null || true)
+  if [ -n "$git_dir" ] && [ -n "$git_common" ] && [ "$git_dir" != "$git_common" ]; then
+    is_linked=1
+  fi
+  for r in ${REQUIRED_CHECKS[@]+"${REQUIRED_CHECKS[@]}"}; do
+    if [ "$r" = worktrees ]; then req_wt=1; break; fi
+  done
+  if [ "$is_linked" -eq 1 ]; then
+    case $eff_ceiling in
+      commit | push | pr_open | pr_merge | deploy)
+        emit worktrees FAIL "delivery stage '$eff_ceiling' cannot run inside a linked child worktree; merge and land into target branch first"
+        ;;
+      *)
+        emit worktrees PASS
+        ;;
+    esac
+    return 0
+  fi
+  py worktree-residue "$ROOT" "$TMP/worktree-residue"
+  if [ -s "$TMP/worktree-residue" ]; then
+    case $eff_ceiling in
+      commit | push | pr_open | pr_merge | deploy)
+        emit worktrees FAIL "unmerged or lingering worktrees/branches must be merged and removed before '$eff_ceiling'"
+        list_capped "$TMP/worktree-residue"
+        ;;
+      *)
+        if [ "$req_wt" -eq 1 ]; then
+          emit worktrees FAIL "unmerged or lingering worktrees/branches"
+          list_capped "$TMP/worktree-residue"
+        else
+          emit worktrees WARN "active worktrees/branches not yet merged and cleaned"
+          list_capped "$TMP/worktree-residue"
+        fi
+        ;;
+    esac
+  else
+    emit worktrees PASS
+  fi
+}
+
 check_requirements() {
   printf '%s\0' ${REQUIRED_CHECKS[@]+"${REQUIRED_CHECKS[@]}"} >"$TMP/required"
   if [ ${#REQUIRED_CHECKS[@]} -eq 0 ]; then : >"$TMP/required"; fi
@@ -2283,12 +2497,15 @@ cmd_check() {
   if [ "$STRICT" -eq 1 ]; then mode=strict; fi
 
   py analyze "$ROOT" "$base" "$bl_arg" "$TMP"
-  BASE_SCOPE_GLOBS=() SCOPE_GLOBS=()
+  BASE_SCOPE_GLOBS=() SCOPE_GLOBS=() FROZEN_DELIVERY_CEILING=
   if [ -n "$bl_arg" ]; then
     py contract "$bl_arg" "$TMP"
     while IFS= read -r -d '' f; do BASE_SCOPE_GLOBS+=("$f"); done <"$TMP/frozen-scope"
     while IFS= read -r -d '' f; do REQUIRED_CHECKS+=("$f"); done <"$TMP/frozen-required_checks"
     while IFS= read -r -d '' f; do FORBID_PATTERNS+=("$f"); done <"$TMP/frozen-forbid_patterns"
+    if [ -f "$TMP/frozen-delivery_ceiling" ]; then
+      IFS= read -r FROZEN_DELIVERY_CEILING <"$TMP/frozen-delivery_ceiling" || true
+    fi
   fi
   CHANGED=()
   while IFS= read -r -d '' f; do CHANGED+=("$f"); done <"$TMP/changed"
@@ -2308,6 +2525,7 @@ cmd_check() {
   check_scope
   check_forbid_patterns
   check_deletions
+  check_worktrees
   check_requirements
 
   write_report

@@ -409,3 +409,421 @@ def test_gate_declared_bun_assertion_failure_stays_fail(tmp_path: Path) -> None:
     assert result.returncode == 1
     assert "tests(js): FAIL" in result.stdout
     assert not (tmp_path / ".arc/bun-executed.txt").exists()
+
+
+def test_arc_wave_worktree_parallel_spawn_merge_tracker_sync_and_cleanup(
+    tmp_path: Path,
+) -> None:
+    docs_scaffold = REPO_ROOT / "skills" / "arc-plan" / "scripts" / "docs_scaffold.py"
+    init_git_repo(tmp_path)
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.pytest.ini_options]\ntestpaths = ["."]\n', encoding="utf-8"
+    )
+    (tmp_path / "be.py").write_text(
+        "def calc(x: int) -> int:\n    return x + 1\n", encoding="utf-8"
+    )
+    (tmp_path / "test_be.py").write_text(
+        "from be import calc\n\n\ndef test_calc() -> None:\n    assert calc(1) == 2\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "fe.py").write_text(
+        'def label() -> str:\n    return "old"\n', encoding="utf-8"
+    )
+    (tmp_path / "test_fe.py").write_text(
+        'from fe import label\n\n\ndef test_label() -> None:\n    assert label() == "old"\n',
+        encoding="utf-8",
+    )
+
+    assert (
+        run_cmd(
+            tmp_path,
+            sys.executable,
+            str(docs_scaffold),
+            "init",
+            "--repo",
+            str(tmp_path),
+            "--kind",
+            "task",
+            "--title",
+            "并行订单战役",
+        ).returncode
+        == 0
+    )
+    assert (
+        run_cmd(
+            tmp_path,
+            sys.executable,
+            str(docs_scaffold),
+            "add-leaf",
+            "--repo",
+            str(tmp_path),
+            "--task",
+            "01",
+            "--group",
+            "T01-订单核心",
+            "--end",
+            "backend",
+            "--leaf-id",
+            "T01-BE-01",
+            "--title",
+            "后端逻辑更新",
+            "--wave",
+            "W1",
+            "--scope",
+            "be.py,test_be.py",
+        ).returncode
+        == 0
+    )
+    assert (
+        run_cmd(
+            tmp_path,
+            sys.executable,
+            str(docs_scaffold),
+            "add-leaf",
+            "--repo",
+            str(tmp_path),
+            "--task",
+            "01",
+            "--group",
+            "T01-订单核心",
+            "--end",
+            "frontend",
+            "--leaf-id",
+            "T01-FE-01",
+            "--title",
+            "前端展示更新",
+            "--wave",
+            "W1",
+            "--scope",
+            "fe.py,test_fe.py",
+        ).returncode
+        == 0
+    )
+    assert run_cmd(tmp_path, "git", "add", ".").returncode == 0
+    assert run_cmd(tmp_path, "git", "commit", "-m", "baseline").returncode == 0
+
+    spawn = run_cmd(
+        tmp_path,
+        sys.executable,
+        str(ARC_WAVE),
+        "worktree",
+        "spawn",
+        "--repo",
+        str(tmp_path),
+        "--campaign",
+        "order-v1",
+        "--from-task-dir",
+        "01",
+        "--wave",
+        "W1",
+        "--json",
+    )
+    assert spawn.returncode == 0, spawn.stdout + spawn.stderr
+    spawn_data = json.loads(spawn.stdout)
+    assert spawn_data["integration_branch"] == "arc/order-v1/integrate"
+    assert len(spawn_data["spawned"]) == 2
+    assert (
+        run_cmd(tmp_path, "git", "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+        == "main"
+    )
+    assert run_cmd(tmp_path, "git", "status", "--porcelain").stdout.strip() == ""
+
+    wt_be = tmp_path / ".arc" / "worktrees" / "order-v1" / "TASK-01-T01-BE-01"
+    wt_fe = tmp_path / ".arc" / "worktrees" / "order-v1" / "TASK-01-T01-FE-01"
+    assert (
+        wt_be / ".arc" / "artifacts" / "TASK-01-T01-BE-01" / "baseline.json"
+    ).is_file()
+    assert (
+        wt_fe / ".arc" / "artifacts" / "TASK-01-T01-FE-01" / "baseline.json"
+    ).is_file()
+
+    # Simulate parallel Grok-1 and Grok-2 edits & gate checks inside isolated worktrees.
+    (wt_be / "be.py").write_text(
+        "def calc(x: int) -> int:\n    return x + 10\n", encoding="utf-8"
+    )
+    (wt_be / "test_be.py").write_text(
+        "from be import calc\n\n\ndef test_calc() -> None:\n    assert calc(1) == 11\n",
+        encoding="utf-8",
+    )
+    (wt_fe / "fe.py").write_text(
+        'def label() -> str:\n    return "ready"\n', encoding="utf-8"
+    )
+    (wt_fe / "test_fe.py").write_text(
+        'from fe import label\n\n\ndef test_label() -> None:\n    assert label() == "ready"\n',
+        encoding="utf-8",
+    )
+
+    chk_be = run_cmd(
+        wt_be, "bash", str(GATE_SH), "check", "--task", "TASK-01-T01-BE-01"
+    )
+    assert chk_be.returncode == 0, chk_be.stdout + chk_be.stderr
+    chk_fe = run_cmd(
+        wt_fe, "bash", str(GATE_SH), "check", "--task", "TASK-01-T01-FE-01"
+    )
+    assert chk_fe.returncode == 0, chk_fe.stdout + chk_fe.stderr
+
+    # Merge both parallel worktrees into integration branch (auto-deletes merged leaf worktrees & leaf branches by default).
+    merged = run_cmd(
+        tmp_path,
+        sys.executable,
+        str(ARC_WAVE),
+        "worktree",
+        "merge",
+        "--repo",
+        str(tmp_path),
+        "--campaign",
+        "order-v1",
+        "--wave",
+        "W1",
+        "--json",
+    )
+    assert merged.returncode == 0, merged.stdout + merged.stderr
+    merge_data = json.loads(merged.stdout)
+    assert set(merge_data["merged"]) == {"TASK-01-T01-BE-01", "TASK-01-T01-FE-01"}
+    assert set(merge_data["cleaned_worktrees"]) == {
+        "TASK-01-T01-BE-01",
+        "TASK-01-T01-FE-01",
+    }
+    assert not wt_be.exists()
+    assert not wt_fe.exists()
+
+    # Leaf branches must already be deleted even while primary checkout remained on main.
+    leaf_branches = run_cmd(
+        tmp_path, "git", "branch", "--list", "arc/order-v1/TASK-*"
+    ).stdout.strip()
+    assert leaf_branches == "", f"stray leaf branches remained: {leaf_branches}"
+
+    # Before landing arc/order-v1/integrate into main, worktree check & push_summary MUST block delivery.
+    push_summary = REPO_ROOT / "skills" / "check" / "scripts" / "push_summary.py"
+    pre_check = run_cmd(
+        tmp_path,
+        sys.executable,
+        str(ARC_WAVE),
+        "worktree",
+        "check",
+        "--repo",
+        str(tmp_path),
+        "--json",
+    )
+    assert pre_check.returncode == 1
+    pre_check_data = json.loads(pre_check.stdout)
+    assert any(
+        item["kind"] == "unmerged_branch" and item["target"] == "arc/order-v1/integrate"
+        for item in pre_check_data["issues"]
+    )
+    pre_push = run_cmd(
+        tmp_path,
+        sys.executable,
+        str(push_summary),
+        "--repo",
+        str(tmp_path),
+        "--require-stage",
+        "push",
+    )
+    assert pre_push.returncode == 1
+    assert "BLOCKED" in pre_push.stderr
+    assert "arc/order-v1/integrate" in pre_push.stderr
+
+    # Land arc/order-v1/integrate back into main and delete the integration branch (zero residue).
+    landed = run_cmd(
+        tmp_path,
+        sys.executable,
+        str(ARC_WAVE),
+        "worktree",
+        "land",
+        "--repo",
+        str(tmp_path),
+        "--campaign",
+        "order-v1",
+        "--json",
+    )
+    assert landed.returncode == 0, landed.stdout + landed.stderr
+    landed_data = json.loads(landed.stdout)
+    assert landed_data["target_branch"] == "main"
+    assert landed_data["deleted_integration_branch"] is True
+
+    # Main branch now holds both changes, archived receipts, synced [?] tracker, zero arc/* branches, and 1 worktree.
+    assert (
+        run_cmd(tmp_path, "git", "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+        == "main"
+    )
+    assert "return x + 10" in (tmp_path / "be.py").read_text(encoding="utf-8")
+    assert '"ready"' in (tmp_path / "fe.py").read_text(encoding="utf-8")
+    tracker_text = (
+        tmp_path / "docs" / "03-执行任务" / "01-并行订单战役" / "进度跟踪表.md"
+    ).read_text(encoding="utf-8")
+    assert "| `[?]` | T01-BE-01 |" in tracker_text
+    assert "| `[?]` | T01-FE-01 |" in tracker_text
+    assert (
+        run_cmd(
+            tmp_path,
+            sys.executable,
+            str(docs_scaffold),
+            "check",
+            "--repo",
+            str(tmp_path),
+        ).returncode
+        == 0
+    )
+    assert list(
+        (tmp_path / ".arc" / "artifacts" / "TASK-01-T01-BE-01" / "reports").glob(
+            "gate-*.txt"
+        )
+    )
+    assert run_cmd(tmp_path, "git", "branch", "--list", "arc/*").stdout.strip() == ""
+    post_check = run_cmd(
+        tmp_path,
+        sys.executable,
+        str(ARC_WAVE),
+        "worktree",
+        "check",
+        "--repo",
+        str(tmp_path),
+    )
+    assert post_check.returncode == 0, post_check.stdout + post_check.stderr
+    post_push = run_cmd(
+        tmp_path,
+        sys.executable,
+        str(push_summary),
+        "--repo",
+        str(tmp_path),
+        "--require-stage",
+        "push",
+    )
+    assert post_push.returncode == 0, post_push.stdout + post_push.stderr
+
+
+def test_arc_wave_worktree_rejects_overlap_and_blocks_unverified_or_out_of_scope_merge(
+    tmp_path: Path,
+) -> None:
+    init_git_repo(tmp_path)
+    (tmp_path / "a.py").write_text("x = 1\n", encoding="utf-8")
+    (tmp_path / "b.py").write_text("y = 1\n", encoding="utf-8")
+    assert run_cmd(tmp_path, "git", "add", ".").returncode == 0
+    assert run_cmd(tmp_path, "git", "commit", "-m", "init").returncode == 0
+
+    # Overlapping write_scope in the same parallel wave must be rejected before spawning.
+    overlap = run_cmd(
+        tmp_path,
+        sys.executable,
+        str(ARC_WAVE),
+        "worktree",
+        "spawn",
+        "--repo",
+        str(tmp_path),
+        "--campaign",
+        "bad-camp",
+        "--leaf",
+        "TASK-A:a.py",
+        "--leaf",
+        "TASK-B:a.py,b.py",
+    )
+    assert overlap.returncode == 1
+    assert "overlapping write_scope 'a.py'" in overlap.stderr
+
+    # Spawn a valid leaf, touch an out-of-scope file without running gate.sh check -> merge must fail.
+    ok_spawn = run_cmd(
+        tmp_path,
+        sys.executable,
+        str(ARC_WAVE),
+        "worktree",
+        "spawn",
+        "--repo",
+        str(tmp_path),
+        "--campaign",
+        "guard-camp",
+        "--leaf",
+        "TASK-A:a.py",
+    )
+    assert ok_spawn.returncode == 0, ok_spawn.stdout + ok_spawn.stderr
+    wt_a = tmp_path / ".arc" / "worktrees" / "guard-camp" / "TASK-A"
+    (wt_a / "a.py").write_text("x = 2\n", encoding="utf-8")
+    (wt_a / "b.py").write_text("y = 999\n", encoding="utf-8")
+
+    bad_merge = run_cmd(
+        tmp_path,
+        sys.executable,
+        str(ARC_WAVE),
+        "worktree",
+        "merge",
+        "--repo",
+        str(tmp_path),
+        "--campaign",
+        "guard-camp",
+        "--delete-worktrees",
+    )
+    assert bad_merge.returncode == 1
+    assert "out-of-scope file 'b.py'" in bad_merge.stderr
+    assert "missing passing gate.sh check receipt" in bad_merge.stderr
+
+    # Cleanup must refuse to delete an unmerged/dirty worktree (protects WIP).
+    cl = run_cmd(
+        tmp_path,
+        sys.executable,
+        str(ARC_WAVE),
+        "worktree",
+        "cleanup",
+        "--repo",
+        str(tmp_path),
+        "--campaign",
+        "guard-camp",
+        "--json",
+    )
+    assert cl.returncode == 0, cl.stdout + cl.stderr
+    cl_data = json.loads(cl.stdout)
+    assert cl_data["cleaned_worktrees"] == []
+    assert (
+        cl_data["skipped_cleanup"]
+        and cl_data["skipped_cleanup"][0]["task_id"] == "TASK-A"
+    )
+    assert wt_a.is_dir()
+
+    # Land MUST refuse while TASK-A has dirty/unmerged edits, preserving wt_a intact.
+    bad_land = run_cmd(
+        tmp_path,
+        sys.executable,
+        str(ARC_WAVE),
+        "worktree",
+        "land",
+        "--repo",
+        str(tmp_path),
+        "--campaign",
+        "guard-camp",
+    )
+    assert bad_land.returncode == 1
+    assert "uncommitted file" in bad_land.stderr
+    assert (wt_a / "a.py").read_text(encoding="utf-8") == "x = 2\n"
+
+    # Primary gate.sh check with --delivery-ceiling push AND push_summary.py MUST both fail on residue.
+    assert (
+        run_cmd(
+            tmp_path,
+            "bash",
+            str(GATE_SH),
+            "start",
+            "--task",
+            "ship-guard",
+            "--delivery-ceiling",
+            "push",
+        ).returncode
+        == 0
+    )
+    gate_res = run_cmd(tmp_path, "bash", str(GATE_SH), "check", "--task", "ship-guard")
+    assert gate_res.returncode == 1
+    assert "worktrees: FAIL" in gate_res.stdout
+    assert "dirty_worktree" in gate_res.stdout
+
+    push_summary = REPO_ROOT / "skills" / "check" / "scripts" / "push_summary.py"
+    for stage in ("commit", "push"):
+        ps = run_cmd(
+            tmp_path,
+            sys.executable,
+            str(push_summary),
+            "--repo",
+            str(tmp_path),
+            "--require-stage",
+            stage,
+        )
+        assert ps.returncode == 1
+        assert "BLOCKED" in ps.stderr
+        assert "dirty_worktree" in ps.stderr

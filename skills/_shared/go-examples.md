@@ -127,3 +127,89 @@ func TestCreateNoteRejectsBlankTitle(t *testing.T) {
 	// ...
 }
 ```
+
+## 3. Typed Context Cage (`pkg/ctxkey` — 底层擦除，表层具名)
+
+Only `pkg/ctxkey` may call `context.WithValue` / `ctx.Value`; Gin middlewares inject via `c.Request = c.Request.WithContext(authctx.ClaimsKey.With(c.Request.Context(), claims))` (never `c.Set` / `c.MustGet` or `gin.H`).
+
+```go
+package ctxkey
+
+import "context"
+
+// Key 强类型请求上下文键句柄（唯一指针防跨包同名冲突）
+type Key[T any] struct {
+	name string // 键调试名称
+}
+
+// New 创建强类型上下文键句柄
+// 请求体
+// name 键调试名称
+// 响应体
+// key 唯一指针键句柄
+func New[T any](name string) *Key[T] {
+	// 1. 每次分配独立结构体指针确保跨包同名键物理隔离
+	return &Key[T]{name: name}
+}
+
+// With 将强类型元数据写入请求上下文
+// 请求体
+// ctx 父级上下文
+// val 强类型链路元数据
+// 响应体
+// next 携带元数据的新上下文
+func (k *Key[T]) With(ctx context.Context, val T) context.Context {
+	// 1. 在基础设施边界完成底层写入并对上层屏蔽裸键
+	return context.WithValue(ctx, k, val)
+}
+
+// From 从请求上下文安全读取强类型元数据
+// 请求体
+// ctx 请求上下文
+// 响应体
+// val 强类型元数据值
+// ok 是否命中且类型匹配
+func (k *Key[T]) From(ctx context.Context) (T, bool) {
+	// 1. 执行受保护类型断言避免业务层裸断言 panic
+	val, ok := ctx.Value(k).(T)
+	return val, ok
+}
+```
+
+## 4. `golangci-lint` v2 CI Gate (`.golangci.yml` — 拦截 `gin.H`、裸 `WithValue` 与动态 `any`)
+
+Pair with `gate.sh check` so local edits and CI enforce the exact same zero-`any` boundary:
+
+```yaml
+version: "2"
+linters:
+  default: none
+  enable:
+    - govet
+    - staticcheck    # SA1029 拦截 context.WithValue 使用 string/基础类型做 Key
+    - forbidigo      # AST 类型级封杀 gin.H、c.Set/MustGet 与业务层裸调 context.WithValue
+    - revive         # 拦截动态 any/interface{} 与非首参 Context
+    - gocritic
+  settings:
+    forbidigo:
+      analyze-types: true
+      forbid:
+        - pattern: '^gin\.H$'
+          msg: "禁止使用 gin.H 动态字典；请定义嵌入 responses.Base 的具名响应结构体"
+        - pattern: '^gin\.Context\.(Set|Get|MustGet|GetString|GetInt|GetStringMap.*)$'
+          msg: "禁止把 gin.Context 当动态 KV 桶；请通过 pkg/ctxkey.Key[T] 写入 c.Request.Context()"
+        - pattern: '^context\.WithValue$'
+          msg: "禁止业务层裸调 context.WithValue；请统一封装在 pkg/ctxkey.Key[T].With 中"
+        - pattern: '^context\.Context\.Value$'
+          msg: "禁止业务层裸调 ctx.Value 做类型断言；请统一通过 pkg/ctxkey.Key[T].From 读取"
+    revive:
+      rules:
+        - name: context-keys-type
+        - name: context-as-argument
+        - name: redefines-builtin-id
+  exclusions:
+    rules:
+      - path: '(^|/)pkg/ctxkey/'
+        linters: [forbidigo]
+        text: "context\\.(WithValue|Context\\.Value)"
+```

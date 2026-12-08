@@ -1,4 +1,4 @@
 interface:
   display_name: "Arc Plan"
-  short_description: "Explore code, vet deps, scaffold lean docs, and plan waves."
+  short_description: "Explore code, scaffold detailed docs & tasks, and plan waves."
   default_prompt: "Use $arc-plan following AGENTS.md and ../_shared/contract.md."

@@ -16,9 +16,9 @@ On-demand manual for `arc-audit` **`design`** (Mode 1: Pre-Code Design Review) a
 - **Skip**: Simple L0 changes (`<= 3` files, no public API, schema, auth, money, or cost impact) — go straight to `arc-code` + `gate.sh`.
 - **Anti-Self-Grading**: Prefer a fresh session or a **different model family** than the agent that drafted the design doc.
 
-### The 6 Design-Killer Questions
+### The 7 Design-Killer Questions
 
-Evaluate every design document / RFC / contract / state model against these 6 checks before writing application code:
+Evaluate every design document / RFC / contract / state model / task campaign against these 7 checks before writing application code:
 
 | # | Design Check | Failure Signal ("屎上雕花") | Required Evidence / Action |
 |---|---|---|---|
@@ -28,6 +28,7 @@ Evaluate every design document / RFC / contract / state model against these 6 ch
 | 4 | **Single Source of Truth (`单一事实源`)** | Derived status/price/count stored in two places without an authoritative owner; FE/BE contract mismatch. | Pin exact source-of-truth owner (table/column/contract); migrate readers/writers and verify behavior before removing a redundant copy under the task's authorization. |
 | 5 | **Early Security & Cost/FinOps Traps (`安全与成本前置排雷`)** | Client-trusted price/role, missing tenant isolation, unbounded LLM/agent loops, N+1 queries, unpaginated exports, or aggressive polling baked into the design. | Flag upfront against `appsec-and-review.md` §§3 & 5; fix in the architecture before a single line of code is written. |
 | 6 | **Observable Acceptance Criteria (`可实跑验收标准`)** | Vague goals ("works smoothly", "handles errors") that cannot be run and proved in `accept`. | Require concrete user journeys, expected UI/API/DB state transitions, and negative/boundary scenarios testable in a real local environment. |
+| 7 | **Low-Model Task Granularity & Zero-Inference Readiness (`低模型叶卡细度门禁`)** | Monolithic single-file summary or coarse leaves ("实现订单模块", mixed BE+FE, wildcard `*` scope, placeholder `<symbol>`, missing `file:line` steps) that force Grok/low-tier executors to guess architecture. | Run `python3 ~/.agents/skills/arc-plan/scripts/docs_scaffold.py check --repo . --strict-cards` on `docs/03-执行任务/` task trees; require separate BE/FE leaves (`1–4` cohesive files), verified `<Context-Queries>`, `Step 1..N` surgical blueprints, `--delivery-ceiling edit_only`, and `[!]` circuit-breaker rules — emit `DESIGN REVISE` until every leaf passes. |
 
 ### `design` Output & Verdicts
 Write findings under `.arc/artifacts/<slug>/design-review.md` (or return directly for concise reviews) organized by **business risk & architectural consequence** (`当前设计假设 -> 落地后的业务/系统后果 -> 最小结构替代方案`):
@@ -92,13 +93,17 @@ The validator rejects:
 - Visual `PASS` reports with `< 2` valid fresh screenshots, or Web `PASS` reports missing reload persistence, boundary/idempotency, or console/network error checks;
 - `FIXED` defects lacking both verified `before` and `after` evidence files.
 
-**Honesty Rule**: If the local app fails to boot or GUI/browser tooling is unavailable in the host environment, mark affected items `BLOCKED` with the exact failing command — never downgrade to static reading and call it `PASS`.
+**Honesty Rule & High-Model `[?] -> [x]` Promotion Authority**: If the local app fails to boot or GUI/browser tooling is unavailable in the host environment, mark affected items `BLOCKED` with the exact failing command — never downgrade to static reading and call it `PASS`. For hierarchical `docs/03-执行任务/` campaigns executed by lower-capability models (Grok Build, etc.), high-capability `accept` is the **sole authority** that promotes `[?]` leaf cards and `进度跟踪表.md` rows to `[x]` (after `acceptance_bundle.py check` passes alongside `arc-verify`); failed leaves receive exact failing evidence and stay `[?]` or revert to `[!]` for re-dispatch.
 
-### Step 3: Optional Authorized Repair Loop (`可选：发现问题直接修`)
+### Step 3: Post-Merge Holistic Audit & Closed-Loop `Accept -> Test -> Improve -> Re-Accept` Cycle (`合并删树后整体审计改进 + 循环验收测试改进`)
 
 - **Default Mode (`Repair Mode: readonly`)**: Mutate zero source files; write only under `.arc/artifacts/<slug>/acceptance/`.
-- **Authorized Repair Mode (`Repair Mode: authorized`)**: **ONLY** when the user explicitly authorizes fixing discovered bugs (e.g., *"验收并把发现的问题直接修掉"*):
-  1. **Capture `before` proof first**: Save failing screenshot/log (`screenshots/defect-01-before.png`) before editing any code.
-  2. **Root-Cause Repair via `arc-code`**: Trace exact root cause (`file:line`), apply the minimal fix within `write_scope`, and pass `~/.agents/skills/arc-code/scripts/gate.sh check` + targeted regression tests (per `~/.agents/skills/_shared/debugging.md`).
-  3. **Re-Run Live Acceptance (`after` proof)**: Rebuild/restart the local app, re-execute the exact failing user journey, save `after` proof (`screenshots/defect-01-after.png`), clean up spawned PIDs, and pass `acceptance_bundle.py check`.
-  4. **Close the Loop**: Report each fixed defect with **业务影响 -> 根因 (`file:line`) -> 修复内容 -> `before` / `after` 实跑证据**.
+- **Post-Worktree-Merge Holistic Audit & Refinement (`合并 Worktree 并删除临时树后的整体审计改进`)**:
+  1. Confirm all wave worktrees are merged into `arc/<slug>/integrate` and temporary worktrees are deleted via `arc-wave worktree merge --delete-worktrees` (and `cleanup`).
+  2. On `arc/<slug>/integrate`, run `gate.sh check --strict`, `docs_scaffold.py check --repo .`, and `cost-and-risk-scan.py . --diff`, then audit cross-leaf coherence (`arch-ui`: duplicate private helpers written by parallel Grok workers, error-envelope drift, UI anti-slop, contract seams) plus any triggered `sec-cost` sub-audits, refining cross-leaf issues via `arc-code` before entering the acceptance loop.
+- **Closed-Loop Convergence Mode (`循环：验收 -> 测试 -> 改进 -> 再验收`, active on authorized campaigns / *"验收并直接修"*)**:
+  1. **验收 (`accept`)**: Execute the live per-surface SOP (saving `before` failing screenshots/logs such as `screenshots/defect-01-before.png` on any defect). If **zero** defects occur and `arc-verify` is green -> pass `acceptance_bundle.py check`, promote all `[?]` leaf cards & `进度跟踪表.md` rows to `[x]`, and exit the loop.
+  2. **测试 (`arc-verify`)**: For every acceptance defect discovered, **first** lock an automated regression reproducer (`gate.sh red`, seed-pinned property test, or `*.story.yaml` check) and run `arc verify code run --profile standard|deep` + `arc verify audit-tests` so the bug cannot recur silently.
+  3. **改进 (`arc-code`)**: Trace exact root cause (`file:line`), apply the minimal fix (either directly on `arc/<slug>/integrate` for coupled fixes, or by spawning a remediation wave `WR1` via `arc-wave worktree spawn` -> parallel Grok -> `merge --delete-worktrees` for independent defects), and pass `gate.sh check --strict` + the new regression test.
+  4. **再验收 (`re-accept`)**: Rebuild/restart the local app, re-execute the full failing & regression user journeys, save `after` proof (`screenshots/defect-01-after.png`), clean up spawned PIDs, and pass `acceptance_bundle.py check`. **Any source edit in step 3 mandates another full pass of step 1 (`验收`) + step 2 (`测试`)** until a complete pass finishes with `0 FAIL` (circuit-break and escalate to the user if the same defect fails to converge after **3 rounds**).
+  5. **Close the Loop**: Report each fixed defect with **业务影响 -> 根因 (`file:line`) -> 固化回归测试 -> 修复内容 -> `before` / `after` 实跑证据**.
