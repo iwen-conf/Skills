@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"os"
 	"os/exec"
@@ -31,18 +30,19 @@ type symbolEntry struct {
 }
 
 func cmdSymbol(args []string) error {
-	fl := flag.NewFlagSet("symbol", flag.ExitOnError)
-	repoDir := fl.String("repo", ".", "repository root or any directory inside it")
-	kind := fl.String("kind", "", "filter by ctags kind (func, struct, class, method, ...)")
-	lang := fl.String("lang", "", "filter by language")
-	exact := fl.Bool("exact", false, "exact name match instead of substring")
-	format := fl.String("format", "ai-md", "output format: json | ai-md")
-	limit := fl.Int("max", 100, "maximum symbols to return")
-	positional, err := parseInterleaved(fl, args)
+	sfs := newSubFlagSet("symbol")
+	repoDir := sfs.fl.String("repo", ".", "repository root or any directory inside it")
+	pathOpt := sfs.fl.String("path", "", "restrict to a subdirectory, file, or target repository path")
+	kind := sfs.fl.String("kind", "", "filter by ctags kind (func, struct, class, method, ...)")
+	lang := sfs.fl.String("lang", "", "filter by language")
+	exact := sfs.fl.Bool("exact", false, "exact name match instead of substring")
+	format := sfs.fl.String("format", "ai-md", "output format: json | ai-md")
+	limit := sfs.fl.Int("max", 100, "maximum symbols to return")
+	positional, err := sfs.parseInterleaved(args)
 	if err != nil {
 		return err
 	}
-	repo, err := findRepo(*repoDir)
+	repo, pathScope, err := resolveRepoAndPathScope(*repoDir, *pathOpt)
 	if err != nil {
 		return err
 	}
@@ -75,6 +75,9 @@ func cmdSymbol(args []string) error {
 			continue
 		}
 		e.Path = normalizeTagPath(e.Path, repo.Root)
+		if !matchesPathScope(e.Path, pathScope) {
+			continue
+		}
 		if e.Scope != "" {
 			e.ScopeChain = formatScopeChain(e.Scope, e.Name)
 		}
@@ -138,23 +141,44 @@ func normalizeTagPath(p, root string) string {
 // ---- arc-idx ast ----------------------------------------------------------
 
 func cmdAst(args []string) error {
-	fl := flag.NewFlagSet("ast", flag.ExitOnError)
-	repoDir := fl.String("repo", ".", "repository root or any directory inside it")
-	lang := fl.String("lang", "", "ast-grep language (required)")
-	format := fl.String("format", "ai-md", "output format: json | ai-md")
-	positional, err := parseInterleaved(fl, args)
+	sfs := newSubFlagSet("ast")
+	repoDir := sfs.fl.String("repo", ".", "repository root or any directory inside it")
+	pathOpt := sfs.fl.String("path", "", "restrict to a subdirectory, file, or target repository path")
+	lang := sfs.fl.String("lang", "", "ast-grep language (required)")
+	format := sfs.fl.String("format", "ai-md", "output format: json | ai-md")
+	positional, err := sfs.parseInterleaved(args)
 	if err != nil {
 		return err
 	}
 	if len(positional) < 1 || *lang == "" {
-		return fmt.Errorf("usage: arc idx ast --lang go '<pattern>' [paths...]")
+		return sfs.usageError("missing required --lang <L> and/or positional '<pattern>' argument")
 	}
 	pattern := positional[0]
 	paths := positional[1:]
 
-	repo, err := findRepo(*repoDir)
+	repo, pathScope, err := resolveRepoAndPathScope(*repoDir, *pathOpt)
 	if err != nil {
 		return err
+	}
+	isGlobScope := strings.ContainsAny(pathScope, "*?[")
+	if pathScope != "" && !isGlobScope {
+		if len(paths) == 0 {
+			paths = []string{pathScope}
+		} else {
+			resolved := make([]string, 0, len(paths))
+			for _, p := range paths {
+				if !filepath.IsAbs(p) {
+					if _, statErr := os.Stat(filepath.Join(repo.Root, p)); statErr != nil {
+						candidate := filepath.Join(pathScope, p)
+						if _, cErr := os.Stat(filepath.Join(repo.Root, candidate)); cErr == nil {
+							p = candidate
+						}
+					}
+				}
+				resolved = append(resolved, p)
+			}
+			paths = resolved
+		}
 	}
 	sgBin, err := exec.LookPath("ast-grep")
 	if err != nil {
@@ -196,8 +220,12 @@ func cmdAst(args []string) error {
 		if json.Unmarshal([]byte(line), &ev) != nil {
 			continue
 		}
+		relFile := strings.TrimPrefix(filepath.ToSlash(ev.File), "./")
+		if !matchesPathScope(relFile, pathScope) {
+			continue
+		}
 		matches = append(matches, astMatchItem{
-			File:  ev.File,
+			File:  relFile,
 			Line:  ev.Range.Start.Line + 1, // ast-grep lines are 0-based
 			Lines: ev.Lines,
 		})
@@ -220,15 +248,21 @@ func cmdAst(args []string) error {
 // ---- arc-idx files --------------------------------------------------------
 
 func cmdFiles(args []string) error {
-	fl := flag.NewFlagSet("files", flag.ExitOnError)
-	repoDir := fl.String("repo", ".", "repository root or any directory inside it")
-	profile := fl.String("profile", "", "restrict to a config profile")
-	format := fl.String("format", "plain", "output format: plain | json")
-	positional, err := parseInterleaved(fl, args)
+	sfs := newSubFlagSet("files")
+	repoDir := sfs.fl.String("repo", ".", "repository root or any directory inside it")
+	pathOpt := sfs.fl.String("path", "", "restrict to a subdirectory, file, or target repository path")
+	profile := sfs.fl.String("profile", "", "restrict to a config profile")
+	format := sfs.fl.String("format", "plain", "output format: plain | json | ai-md")
+	positional, err := sfs.parseInterleaved(args)
 	if err != nil {
 		return err
 	}
-	repo, err := findRepo(*repoDir)
+	switch *format {
+	case "plain", "json", "ai-md":
+	default:
+		return sfs.usageError(fmt.Sprintf("unsupported --format %q (expected plain|json|ai-md)", *format))
+	}
+	repo, pathScope, err := resolveRepoAndPathScope(*repoDir, *pathOpt)
 	if err != nil {
 		return err
 	}
@@ -247,20 +281,49 @@ func cmdFiles(args []string) error {
 			return re.MatchString(p) || strings.Contains(strings.ToLower(p), lower)
 		}
 	}
-	files, err := walkRepo(repo)
+	files, err := walkRepoScope(repo, pathScope)
 	if err != nil {
 		return err
 	}
 	var out []string
 	for _, f := range files {
-		if m.match(f) && patRe(f) {
+		if m.match(f) && matchesPathScope(f, pathScope) && patRe(f) {
 			out = append(out, f)
 		}
 	}
 	sort.Strings(out)
-	recordUsageMetrics(repo.Root, "walk", strings.Join(positional, ","), *format, false, len(out), 0)
+
+	var queryParts []string
+	if strings.TrimSpace(*pathOpt) != "" {
+		queryParts = append(queryParts, orDefault(pathScope, strings.TrimSpace(*pathOpt)))
+	}
+	if len(positional) > 0 {
+		queryParts = append(queryParts, positional...)
+	}
+	usageQuery := strings.Join(queryParts, ",")
+	recordUsageMetrics(repo.Root, "walk", usageQuery, *format, false, len(out), 0)
 	if *format == "json" {
-		return emitRawJSON(json.MarshalIndent(filesListResponse{Profile: *profile, Count: len(out), Files: out}, "", "  "))
+		return emitRawJSON(json.MarshalIndent(filesListResponse{
+			Path:    pathScope,
+			Profile: *profile,
+			Count:   len(out),
+			Files:   out,
+		}, "", "  "))
+	}
+	if *format == "ai-md" {
+		var b strings.Builder
+		if usageQuery != "" {
+			fmt.Fprintf(&b, "## files %q — %d matches\n\n", usageQuery, len(out))
+		} else {
+			fmt.Fprintf(&b, "## files — %d matches\n\n", len(out))
+		}
+		for _, f := range out {
+			fmt.Fprintf(&b, "- `%s`\n", f)
+		}
+		md := b.String()
+		addUsageOutputBytes(len(md))
+		fmt.Print(md)
+		return nil
 	}
 	totalBytes := 0
 	for _, f := range out {
@@ -274,14 +337,20 @@ func cmdFiles(args []string) error {
 // ---- arc-idx stats --------------------------------------------------------
 
 func cmdStats(args []string) error {
-	fl := flag.NewFlagSet("stats", flag.ExitOnError)
-	repoDir := fl.String("repo", ".", "repository root or any directory inside it")
-	profile := fl.String("profile", "", "restrict to a config profile")
-	format := fl.String("format", "ai-md", "output format: json | ai-md")
-	if err := fl.Parse(args); err != nil {
+	sfs := newSubFlagSet("stats")
+	repoDir := sfs.fl.String("repo", ".", "repository root or any directory inside it")
+	pathOpt := sfs.fl.String("path", "", "restrict to a subdirectory, file, or target repository path")
+	profile := sfs.fl.String("profile", "", "restrict to a config profile")
+	format := sfs.fl.String("format", "ai-md", "output format: json | ai-md")
+	positional, err := sfs.parseInterleaved(args)
+	if err != nil {
 		return err
 	}
-	repo, err := findRepo(*repoDir)
+	effectivePath := strings.TrimSpace(*pathOpt)
+	if effectivePath == "" && len(positional) > 0 {
+		effectivePath = positional[0]
+	}
+	repo, pathScope, err := resolveRepoAndPathScope(*repoDir, effectivePath)
 	if err != nil {
 		return err
 	}
@@ -289,14 +358,14 @@ func cmdStats(args []string) error {
 	if err != nil {
 		return err
 	}
-	files, err := walkRepo(repo)
+	files, err := walkRepoScope(repo, pathScope)
 	if err != nil {
 		return err
 	}
 	stats := map[string]*langStatItem{}
 	total := langStatItem{}
 	for _, rel := range files {
-		if !m.match(rel) {
+		if !m.match(rel) || !matchesPathScope(rel, pathScope) {
 			continue
 		}
 		ext := strings.ToLower(filepath.Ext(rel))
@@ -318,9 +387,18 @@ func cmdStats(args []string) error {
 		total.Files++
 		total.Lines += lines
 	}
-	recordUsageMetrics(repo.Root, "walk", orDefault(*profile, "all"), *format, false, total.Files, 0)
+	scopeLabel := orDefault(*profile, "all")
+	if pathScope != "" {
+		scopeLabel = scopeLabel + ", path=" + pathScope
+	}
+	recordUsageMetrics(repo.Root, "walk", scopeLabel, *format, false, total.Files, 0)
 	if *format == "json" {
-		return emitRawJSON(json.MarshalIndent(statsQueryResponse{Profile: *profile, Total: total, ByExtension: stats}, "", "  "))
+		return emitRawJSON(json.MarshalIndent(statsQueryResponse{
+			Path:        pathScope,
+			Profile:     *profile,
+			Total:       total,
+			ByExtension: stats,
+		}, "", "  "))
 	}
 	keys := make([]string, 0, len(stats))
 	for k := range stats {
@@ -328,7 +406,7 @@ func cmdStats(args []string) error {
 	}
 	sort.Slice(keys, func(i, j int) bool { return stats[keys[i]].Lines > stats[keys[j]].Lines })
 	var b strings.Builder
-	fmt.Fprintf(&b, "## stats (profile: %s)\n\n| ext | files | lines |\n|---|---|---|\n", orDefault(*profile, "all"))
+	fmt.Fprintf(&b, "## stats (profile: %s)\n\n| ext | files | lines |\n|---|---|---|\n", scopeLabel)
 	for _, k := range keys {
 		fmt.Fprintf(&b, "| %s | %d | %d |\n", k, stats[k].Files, stats[k].Lines)
 	}

@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"flag"
 	"fmt"
 	"os"
 	"os/exec"
@@ -30,10 +29,10 @@ type doctorReport struct {
 }
 
 func cmdDoctor(args []string) error {
-	fl := flag.NewFlagSet("doctor", flag.ExitOnError)
-	repoDir := fl.String("repo", ".", "repository root or any directory inside it")
-	format := fl.String("format", "ai-md", "output format: json | ai-md")
-	if err := fl.Parse(args); err != nil {
+	sfs := newSubFlagSet("doctor")
+	repoDir := sfs.fl.String("repo", ".", "repository root or any directory inside it")
+	format := sfs.fl.String("format", "ai-md", "output format: json | ai-md")
+	if _, err := sfs.parseInterleaved(args); err != nil {
 		return err
 	}
 	repo, err := findRepo(*repoDir)

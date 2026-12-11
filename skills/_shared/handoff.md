@@ -1,24 +1,25 @@
 # State Ledger, Code Intelligence (`arc idx`) & Wave Handoff Protocol
 
-Connects `arc` (`0.6.0`), `arc idx`, and `arc-wave` so **Claude Code**, **Codex**, **Grok Build**, **Gemini CLI**, and **Cursor** collaborate without static YAML ceremony or blind full-file scanning.
+Connects `arc` (`0.6.0`), `arc prime`, `arc idx`, and `arc-wave` so **Claude Code**, **Codex**, **Grok Build**, **Gemini CLI**, **Pi**, and **Cursor** collaborate without static YAML ceremony, `.arc/artifacts/` archaeology, or blind full-file scanning.
 
-## 1. Code Intelligence Preflight & Query Ladder (`arc idx`)
+## 1. One-Shot Bootstrap (`arc prime`) & Code Intelligence Ladder (`arc idx`)
 
 ```bash
+arc prime --repo .          # alias: arc guide — live Git/index/.arc/arc.db status + exact positional command ladder
 arc capabilities --json
 arc idx doctor --format json
 ```
-Rebuild once via `arc idx index --quiet` only if `healthy: false` or `index_stale: true`. Never invoke `ctags`, `zoekt`, or `ast-grep` directly when `arc` is healthy.
+Rebuild once via `arc idx index --repo . --quiet` only if `healthy: false` or `index_stale: true`. Never invoke `ctags`, `zoekt`, or `ast-grep` directly when `arc` is healthy. All query/pattern/path targets below are **POSITIONAL** (never pass `--query`; run `arc idx <cmd> --help` for examples & sibling routing).
 
 | Command | Purpose | When to Use |
 |---|---|---|
-| `arc idx skeleton <paths...> [--all] [--format ai-md\|json]` | Public types, interfaces, structs, functions, `Scope > Method` chains, top-level `Imports`, SQL tables & line ranges **without bodies** (~80% token savings across Go/TS/TSX/Rust/Python/Kotlin/Swift/ArkTS) | First look at any module/directory before reading full source |
-| `arc idx symbol <name> [--kind K] [--lang L] [--exact]` | Exact symbol definitions & signatures | Jump directly to definition |
-| `arc idx impact <entity> [--prod-only] [--format ai-md\|json]` | Reverse coupling scan: SQL tables/FKs/status/amount cols, ORM models, HTTP routes, MQ topics & `world_flags` | Before schema/API edits, refactoring, or authoring `*.story.yaml` |
-| `arc idx search '<query>' [--prod-only] [--context 3]` | Authority-ranked search (`prod > contract > test > doc`) via Zoekt | Trace production callers, literals, error strings, SQL fragments |
-| `arc idx ast --lang <L> '<pattern>' [paths...]` | Structural AST match via ast-grep | Locate risky code shapes or exact call patterns |
-| `arc idx files [pattern]` / `arc idx stats` | Candidate file inventory & LOC breakdown | Architecture mapping & hotspot detection |
-| `arc idx usage [--days 14] [--zero-hits] [--tail 20]` | Local usage telemetry (`~/.cache/ai-code-index/usage.jsonl`): calls, P50/P95 latency, engines, agents & zero-hit/error queries | Review real query patterns & prioritize future `arc idx` optimizations |
+| `arc idx skeleton <paths...> [--repo DIR] [--path SUB] [--all] [--format ai-md\|json]` | Public types, interfaces, structs, functions, `Scope > Method` chains, top-level `Imports`, SQL tables & line ranges **without bodies** (~80% token savings across Go/TS/TSX/Rust/Python/Kotlin/Swift/ArkTS) | First look at any module/directory before reading full source |
+| `arc idx symbol <name> [--repo DIR] [--path SUB] [--kind K] [--lang L] [--exact]` | Exact symbol definitions & signatures | Jump directly to definition |
+| `arc idx impact <entity> [--repo DIR] [--path SUB] [--prod-only] [--format ai-md\|json]` | Reverse coupling scan: SQL tables/FKs/status/amount cols, ORM models, HTTP routes, MQ topics & `world_flags` | Before schema/API edits, refactoring, or authoring `*.story.yaml` |
+| `arc idx search '<query>' [--repo DIR] [--path SUB] [--prod-only] [--context 3]` | Authority-ranked search (`prod > contract > test > doc`) via Zoekt | Trace production callers, literals, error strings, SQL fragments |
+| `arc idx ast --lang <L> '<pattern>' [paths...] [--repo DIR] [--path SUB]` | Structural AST match via ast-grep | Locate risky code shapes or exact call patterns |
+| `arc idx files [pattern] [--repo DIR] [--path SUB] [--format plain\|json\|ai-md]` / `arc idx stats [--repo DIR] [--path SUB]` | Candidate file inventory & LOC breakdown (`--repo` targets another repo root; `--path` scopes to a subdir, file, or nested/sibling repo) | Architecture mapping & hotspot detection |
+| `arc idx usage [--days 14] [--repo DIR] [--zero-hits] [--tail 20]` | Local usage telemetry (`~/.cache/ai-code-index/usage.jsonl`): calls, P50/P95 latency, engines, agents & zero-hit/error queries (including `exit=2` flag errors) | Review real query patterns & prioritize future `arc idx` optimizations |
 
 - **Query Ladder**: `skeleton` -> `symbol --exact` -> `impact --prod-only` -> `search --prod-only` -> `ast`. Fallback only to `rg` / `fd` when doctor confirms an unavailable engine, index corruption survives an index repair, or the target is outside every repository; report the actual reason and `fallback:<tool>`. Zero hits -> relax exact -> case-insensitive -> substring -> report `not found (queries: ...)` with the searched branches/roots (never invent symbols/columns or generalize one branch's miss).
 - **8-Row Impact Checklist** (mandatory before changing public signatures, schemas, DTOs, or contracts):

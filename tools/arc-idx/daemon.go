@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"flag"
 	"fmt"
 	"io/fs"
 	"os"
@@ -48,13 +47,13 @@ func parseWatchTTL(raw string) (time.Duration, error) {
 // fsnotify-driven rebuilds with debounce, an idle TTL so RAM is released
 // when nobody is working, a hard memory limit, and orphan self-termination.
 func cmdWatch(args []string) error {
-	fl := flag.NewFlagSet("watch", flag.ExitOnError)
-	repoDir := fl.String("repo", ".", "repository root or any directory inside it")
-	ttlStr := fl.String("ttl", "30m", "exit after this long without file events (minutes or duration, e.g. 15 or 30m)")
-	memMB := fl.Int64("mem", 512, "soft memory limit in MiB (Go GC target)")
-	debounce := fl.Duration("debounce", 800*time.Millisecond, "quiet period before reindexing")
-	pidFile := fl.Bool("pidfile", false, "write .ai-code-index/daemon.pid (used by daemon start)")
-	if err := fl.Parse(args); err != nil {
+	sfs := newSubFlagSet("watch")
+	repoDir := sfs.fl.String("repo", ".", "repository root or any directory inside it")
+	ttlStr := sfs.fl.String("ttl", "30m", "exit after this long without file events (minutes or duration, e.g. 15 or 30m)")
+	memMB := sfs.fl.Int64("mem", 512, "soft memory limit in MiB (Go GC target)")
+	debounce := sfs.fl.Duration("debounce", 800*time.Millisecond, "quiet period before reindexing")
+	pidFile := sfs.fl.Bool("pidfile", false, "write .ai-code-index/daemon.pid (used by daemon start)")
+	if err := sfs.parse(args); err != nil {
 		return err
 	}
 	ttlVal, err := parseWatchTTL(*ttlStr)
@@ -188,14 +187,14 @@ func reindexQuiet(repo *Repo) error {
 
 // cmdDaemon manages a detached background watcher with a pid file.
 func cmdDaemon(args []string) error {
-	fl := flag.NewFlagSet("daemon", flag.ExitOnError)
-	repoDir := fl.String("repo", ".", "repository root or any directory inside it")
-	positional, err := parseInterleaved(fl, args)
+	sfs := newSubFlagSet("daemon")
+	repoDir := sfs.fl.String("repo", ".", "repository root or any directory inside it")
+	positional, err := sfs.parseInterleaved(args)
 	if err != nil {
 		return err
 	}
 	if len(positional) < 1 {
-		return fmt.Errorf("usage: arc idx daemon start|stop|status|restart [--repo DIR]")
+		return sfs.usageError("missing positional <start|stop|status|restart> action")
 	}
 	sub := positional[0]
 	repo, err := findRepo(*repoDir)
@@ -225,7 +224,7 @@ func cmdDaemon(args []string) error {
 		}
 		return daemonStart(repo)
 	default:
-		return fmt.Errorf("unknown daemon subcommand %q", sub)
+		return sfs.usageError(fmt.Sprintf("unknown daemon action %q (expected start|stop|status|restart)", sub))
 	}
 }
 

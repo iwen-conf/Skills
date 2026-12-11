@@ -16,18 +16,21 @@ import (
 const version = "0.6.0"
 
 const usage = "arc %s — unified Arc CLI with local state database\n\n" +
+	"Quickstart for AI Agents (run this first in any repository):\n" +
+	"  arc prime [--repo DIR] [--format ai-md|json]   Live repo/index/ledger status + exact command ladder (alias: guide)\n\n" +
 	"Usage:\n" +
+	"  arc prime [--repo DIR]          One-shot AI bootstrap: live status + positional command playbook\n" +
 	"  arc idx index [flags]           Incremental/full source code index\n" +
-	"  arc idx search <query> [flags]  Authority-ranked source search (--prod-only)\n" +
-	"  arc idx symbol <name> [flags]   Find symbols\n" +
-	"  arc idx skeleton <path...>      Extract public signatures & line ranges\n" +
-	"  arc idx impact <entity>         Cross-layer SQL/ORM/route/topic impact scan\n" +
-	"  arc idx ast <pattern> [flags]   Structural code search\n" +
-	"  arc idx files [pattern] [flags] Enumerate candidate files\n" +
-	"  arc idx stats [flags]           Indexed-source statistics\n" +
+	"  arc idx files [pattern] [flags] Enumerate candidate file paths (positional [pattern], --path SUB)\n" +
+	"  arc idx skeleton <path...>      Extract public signatures, imports & line ranges (~80%% fewer tokens)\n" +
+	"  arc idx symbol <name> [flags]   Find exact symbol definitions (--exact, --path SUB)\n" +
+	"  arc idx impact <entity>         Cross-layer SQL/ORM/route/topic impact scan (--prod-only)\n" +
+	"  arc idx search '<query>'        Authority-ranked Zoekt code search (positional '<query>', --prod-only)\n" +
+	"  arc idx ast --lang L '<pat>'    Structural AST search via ast-grep\n" +
+	"  arc idx stats [flags]           Indexed-source LOC statistics\n" +
 	"  arc idx doctor [flags]          Diagnose index health\n" +
-	"  arc idx usage [flags]           Inspect local usage log & latency/zero-hit stats\n" +
-	"  arc idx daemon <action> [flags] Manage code indexer\n" +
+	"  arc idx usage [flags]           Inspect local usage log & latency/zero-hit/exit=2 stats\n" +
+	"  arc idx daemon <action> [flags] Manage background code indexer\n" +
 	"  arc index flush [--repo DIR]    Acknowledge outbox only after healthy index\n" +
 	"  arc verify code <catalog|plan|run|explain|gate|snapshot> [flags]  34-technique polyglot code verification\n" +
 	"  arc verify formal <check|derive|validate-trace|linearizability>   TLA+/Quint formal & trace conformance\n" +
@@ -182,6 +185,7 @@ func capabilities() capabilitiesResponse {
 		ArcDBActive:                active,
 		ArcDBSchemaVersion:         arcSchemaVersion,
 		ResourceCommands: []string{
+			"prime", "guide",
 			"db", "testenv init", "testenv actor", "testenv seed", "testenv status", "testenv login", "testenv exec",
 			"file update", "file show", "task create", "task ensure", "task show",
 			"task transition", "task complete", "task link-verify", "task verify-status",
@@ -202,6 +206,13 @@ func run(args []string) int {
 	}
 	if args[0] == "version" || args[0] == "--version" || args[0] == "-v" {
 		fmt.Printf("arc %s — local state + legacy index/verify engines\n", version)
+		return 0
+	}
+	if args[0] == "prime" || args[0] == "guide" {
+		if err := primeCommand(args[1:]); err != nil {
+			fmt.Fprintf(os.Stderr, "arc %s: %v\n", args[0], err)
+			return 2
+		}
 		return 0
 	}
 	if args[0] == "capabilities" {

@@ -180,18 +180,31 @@ func diffManifest(prev, curr map[string]string) (changed []string, removed []str
 	return changed, removed
 }
 
-// walkRepoGitFast lists indexable files using `git ls-files` (tracked + untracked
-// non-ignored) when possible, avoiding full directory traversal over ignored trees.
-func walkRepoGitFast(repo *Repo, strict bool) ([]string, bool, error) {
+// walkRepoGitFast 利用 git ls-files 快速枚举仓库内已追踪及未忽略的可索引文件列表（支持可选子路径限定）
+// 请求体
+// repo 目标仓库上下文指针
+// strict 是否严格拦截文件元数据读取错误
+// pathScopes 可选的 git pathspec 子路径限定列表
+// 响应体
+// files 排序后的仓库相对文件路径列表
+// ok 是否成功通过 git ls-files 快速路径完成枚举
+// err 严格模式下的文件读取错误
+func walkRepoGitFast(repo *Repo, strict bool, pathScopes ...string) ([]string, bool, error) {
+	// 1. 校验 .git 存在后执行 git ls-files 枚举候选路径
 	if _, err := os.Stat(filepath.Join(repo.Root, ".git")); err != nil {
 		return nil, false, nil
 	}
-	cmd := exec.Command("git", "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+	gitArgs := []string{"ls-files", "-z", "--cached", "--others", "--exclude-standard"}
+	if len(pathScopes) > 0 && pathScopes[0] != "" {
+		gitArgs = append(gitArgs, "--", pathScopes[0])
+	}
+	cmd := exec.Command("git", gitArgs...)
 	cmd.Dir = repo.Root
 	out, err := cmd.Output()
 	if err != nil {
 		return nil, false, nil
 	}
+	// 2. 按忽略目录、扩展名白名单、文件体积与数量上限过滤并排序
 	ignore := repo.ignoreSet()
 	var files []string
 	seen := make(map[string]bool)

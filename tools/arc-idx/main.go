@@ -7,6 +7,8 @@
 package main
 
 import (
+	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"log"
@@ -22,20 +24,25 @@ const identity = "arc index engine %s — internal to arc (zoekt + ctags + ast-g
 
 const usage = identity + `
 
-Usage:
+Quickstart:
+  arc prime [--repo DIR]              live repo/index/ledger status + exact workflow ladder (run first!)
+
+Code Intelligence Ladder (all queries/patterns/paths are POSITIONAL — never pass --query):
+  arc idx files    [pattern] [--path SUB] [--repo DIR] [--profile P] [--format plain|ai-md|json]  1. confirm real file paths
+  arc idx skeleton <path...> [--path SUB] [--repo DIR] [--all] [--format ai-md|json]              2. public types/funcs & line ranges (before full read)
+  arc idx symbol   <name>    [--exact] [--path SUB] [--repo DIR] [--kind K] [--lang L]            3. jump to exact symbol definition
+  arc idx impact   <entity>  [--path SUB] [--repo DIR] [--prod-only] [--format ai-md|json]        4. reverse SQL/ORM/route/topic coupling scan
+  arc idx search   '<query>' [--path SUB] [--repo DIR] [--prod-only] [--context N]                5. authority-ranked Zoekt code/literal search
+  arc idx ast      --lang L '<pattern>' [paths...] [--path SUB] [--repo DIR]                      6. structural AST match via ast-grep
+
+Maintenance & Telemetry:
   arc idx index    [--repo DIR] [--quiet] [--force] [--require-complete]  incremental/full zoekt + ctags index
-  arc idx search   <query> [--profile P] [--prod-only] [--max N] [--context N] [--format json|ai-md]
-  arc idx symbol   <name>  [--kind K] [--lang L] [--exact] [--format json|ai-md]
-  arc idx skeleton <path...> [--all] [--format json|ai-md]         signatures & line ranges only
-  arc idx impact   <entity> [--prod-only] [--format json|ai-md]    cross-layer SQL/ORM/route/topic scan
-  arc idx ast      --lang L <pattern> [paths...] [--format json|ai-md]
-  arc idx files    [pattern] [--profile P] [--format plain|json]   list candidate files
-  arc idx stats    [--profile P] [--format json|ai-md]             language/LOC inventory
-  arc idx doctor   [--format json|ai-md]                           tool + index health report
+  arc idx stats    [--path SUB] [--repo DIR] [--profile P] [--format ai-md|json]
+  arc idx doctor   [--repo DIR] [--format json|ai-md]
   arc idx usage    [--days N] [--repo DIR] [--zero-hits] [--tail N] [--clear] [--format json|ai-md]
-  arc idx watch    [--ttl MIN] [--mem MB]              foreground incremental indexer
-  arc idx daemon   start|stop|status|restart           background indexer lifecycle
-  arc version
+  arc idx watch    [--repo DIR] [--ttl MIN] [--mem MB]
+  arc idx daemon   <start|stop|status|restart> [--repo DIR]
+  arc idx <cmd> --help                                                    examples & sibling command routing for <cmd>
 `
 
 func main() {
@@ -93,8 +100,16 @@ func main() {
 		fmt.Fprintf(os.Stderr, usage, version)
 		os.Exit(2)
 	}
+	if errors.Is(err, flag.ErrHelp) {
+		return
+	}
 	flushUsageLog(cmd, args, start, err)
 	if err != nil {
+		var usageErr *cliUsageError
+		if errors.As(err, &usageErr) {
+			fmt.Fprintf(os.Stderr, "arc idx %s: %s\n", cmd, usageErr.detail)
+			os.Exit(2)
+		}
 		fmt.Fprintf(os.Stderr, "arc idx %s: %v\n", cmd, err)
 		os.Exit(1)
 	}

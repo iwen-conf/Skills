@@ -2,13 +2,13 @@ package main
 
 import (
 	"bytes"
-	"flag"
 	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -20,12 +20,12 @@ import (
 // cmdIndex rebuilds the zoekt shards and the ctags symbol table for the repo.
 // Both builds run concurrently and saturate the available cores.
 func cmdIndex(args []string) error {
-	fl := flag.NewFlagSet("index", flag.ExitOnError)
-	repoDir := fl.String("repo", ".", "repository root or any directory inside it")
-	quiet := fl.Bool("quiet", false, "suppress progress output")
-	force := fl.Bool("force", false, "force full rebuild ignoring content-hash manifest")
-	requireComplete := fl.Bool("require-complete", false, "fail rather than acknowledging a file-count-limited index")
-	if err := fl.Parse(args); err != nil {
+	sfs := newSubFlagSet("index")
+	repoDir := sfs.fl.String("repo", ".", "repository root or any directory inside it")
+	quiet := sfs.fl.Bool("quiet", false, "suppress progress output")
+	force := sfs.fl.Bool("force", false, "force full rebuild ignoring content-hash manifest")
+	requireComplete := sfs.fl.Bool("require-complete", false, "fail rather than acknowledging a file-count-limited index")
+	if _, err := sfs.parseInterleaved(args); err != nil {
 		return err
 	}
 	repo, err := findRepo(*repoDir)
@@ -145,6 +145,81 @@ func walkRepo(repo *Repo, requireComplete ...bool) ([]string, error) {
 		}
 		return nil
 	})
+	return files, err
+}
+
+// walkRepoScope 优先仅遍历指定仓内子目录或单文件以加速查询并避免在伞根目录触发全局 MaxFiles 截断
+// 请求体
+// repo 已解析的目标仓库上下文指针
+// pathScope 规范化相对子路径或Glob过滤表达式（空串时回退全仓遍历）
+// 响应体
+// files 满足忽略规则与扩展名白名单的相对路径列表
+// err 目录遍历错误
+func walkRepoScope(repo *Repo, pathScope string) ([]string, error) {
+	// 1. 全仓范围或含 Glob 通配符时回退全仓枚举，由上层 matchesPathScope 统一过滤
+	cleanScope := strings.Trim(strings.TrimPrefix(filepath.ToSlash(pathScope), "./"), "/")
+	if cleanScope == "" || cleanScope == "." || strings.ContainsAny(cleanScope, "*?[") {
+		return walkRepo(repo)
+	}
+	// 2. Git 仓库优先用 git ls-files pathspec 直接限定子树范围
+	if fastFiles, ok, err := walkRepoGitFast(repo, false, cleanScope); ok && err == nil {
+		return fastFiles, nil
+	}
+	// 3. 非 Git 目录直接按单文件或目标子树局部遍历，避免扫描无关兄弟仓库
+	targetAbs := filepath.Join(repo.Root, filepath.FromSlash(cleanScope))
+	info, statErr := os.Stat(targetAbs)
+	if statErr != nil {
+		return nil, nil
+	}
+	ignore := repo.ignoreSet()
+	if !info.IsDir() {
+		if hasIgnoredSegment(cleanScope, ignore) || !info.Mode().IsRegular() ||
+			info.Size() == 0 || info.Size() > int64(repo.Cfg.SizeMax) ||
+			repo.ignoredFile(cleanScope) || !repo.indexableExt(cleanScope) {
+			return nil, nil
+		}
+		return []string{cleanScope}, nil
+	}
+	if hasIgnoredSegment(cleanScope+"/sentinel", ignore) {
+		return nil, nil
+	}
+	var files []string
+	err := filepath.WalkDir(targetAbs, func(path string, d fs.DirEntry, werr error) error {
+		if werr != nil {
+			return nil
+		}
+		name := d.Name()
+		if d.IsDir() {
+			if path != targetAbs && (ignore[name] || strings.HasPrefix(name, ".") && name != ".") {
+				if name == ".github" {
+					return nil
+				}
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		fi, fiErr := d.Info()
+		if fiErr != nil || fi.Size() == 0 || fi.Size() > int64(repo.Cfg.SizeMax) {
+			return nil
+		}
+		rel, rErr := filepath.Rel(repo.Root, path)
+		if rErr != nil {
+			return nil
+		}
+		rel = filepath.ToSlash(rel)
+		if repo.ignoredFile(rel) || !repo.indexableExt(rel) {
+			return nil
+		}
+		files = append(files, rel)
+		if len(files) >= repo.Cfg.MaxFiles {
+			return fs.SkipAll
+		}
+		return nil
+	})
+	sort.Strings(files)
 	return files, err
 }
 

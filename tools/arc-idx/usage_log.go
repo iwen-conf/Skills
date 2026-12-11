@@ -3,7 +3,6 @@ package main
 import (
 	"bufio"
 	"encoding/json"
-	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -216,7 +215,7 @@ func resolveUsageLogPath() string {
 // 请求体
 // 无
 // 响应体
-// agent 规范化调用方标识（claude/codex/cursor/gemini/grok/cli）
+// agent 规范化调用方标识（claude/codex/cursor/gemini/grok/pi/cli）
 func detectCallerAgent() string {
 	// 1. 优先使用显式 ARC_AGENT 覆盖，其次按主流 Agent 宿主环境变量识别
 	if explicit := strings.TrimSpace(os.Getenv("ARC_AGENT")); explicit != "" {
@@ -233,6 +232,8 @@ func detectCallerAgent() string {
 		return "gemini"
 	case os.Getenv("GROK_CLI") != "":
 		return "grok"
+	case os.Getenv("PI_CODING_AGENT_DIR") != "" || os.Getenv("PI_AGENT") != "" || os.Getenv("PI_SESSION_ID") != "" || os.Getenv("PI_CLI") != "":
+		return "pi"
 	default:
 		return "cli"
 	}
@@ -294,7 +295,7 @@ func flushUsageLog(cmd string, args []string, start time.Time, runErr error) {
 	exitCode := 0
 	errMsg := ""
 	if runErr != nil {
-		exitCode = 1
+		exitCode = exitCodeForError(runErr)
 		errMsg = sanitizeUsageText(runErr.Error(), maxUsageErrorRunes)
 	}
 	entry := usageLogEntry{
@@ -340,14 +341,14 @@ func flushUsageLog(cmd string, args []string, start time.Time, runErr error) {
 // err 参数解析、日志读取或编码错误
 func cmdUsage(args []string) error {
 	// 1. 解析过滤窗口、仓库筛选、零命中过滤、清空开关与输出格式标志
-	fl := flag.NewFlagSet("usage", flag.ExitOnError)
-	repoDir := fl.String("repo", "", "filter events to a single repository root")
-	days := fl.Int("days", 30, "time window in days (0 = all recorded history)")
-	tailN := fl.Int("tail", 10, "number of recent matching events to display")
-	zeroOnly := fl.Bool("zero-hits", false, "show only zero-hit or failing calls in recent list")
-	clearLog := fl.Bool("clear", false, "clear local usage.jsonl log files")
-	formatMode := fl.String("format", "ai-md", "output format: json | ai-md")
-	if _, err := parseInterleaved(fl, args); err != nil {
+	sfs := newSubFlagSet("usage")
+	repoDir := sfs.fl.String("repo", "", "filter events to a single repository root")
+	days := sfs.fl.Int("days", 30, "time window in days (0 = all recorded history)")
+	tailN := sfs.fl.Int("tail", 10, "number of recent matching events to display")
+	zeroOnly := sfs.fl.Bool("zero-hits", false, "show only zero-hit or failing calls in recent list")
+	clearLog := sfs.fl.Bool("clear", false, "clear local usage.jsonl log files")
+	formatMode := sfs.fl.String("format", "ai-md", "output format: json | ai-md")
+	if _, err := sfs.parseInterleaved(args); err != nil {
 		return err
 	}
 	logPath := resolveUsageLogPath()

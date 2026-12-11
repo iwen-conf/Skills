@@ -26,6 +26,7 @@ uses the existing official `tursogo` driver; no Turso Cloud connection is requir
 
 | Command | Behavior |
 |---|---|
+| `arc prime` (alias `arc guide`) | One-shot AI agent bootstrap: live repo/index/ledger status + anti-fallback rules + positional command ladder |
 | `arc idx search`, `symbol`, `ast`, `files`, `stats`, `skeleton`, `impact` | Existing code intelligence |
 | `arc idx index`, `doctor`, `daemon`, `usage` | Code index maintenance & local usage telemetry |
 | `arc verify <action>` | 6D Storyline business model, play, explain, gate & snapshot |

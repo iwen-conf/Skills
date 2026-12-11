@@ -65,6 +65,14 @@
       "ignore": [],
       "adapter": "AGENTS.md"
     },
+    "pi": {
+      "root": "~/.pi/agent/skills",
+      "mode": "shared_pool",
+      "optional": true,
+      "ignore": [],
+      "adapter": "hosts/PI.md",
+      "adapter_target": "~/.pi/agent/AGENTS.md"
+    },
     "dsh": {
       "root": "~/.dsh/skills",
       "mode": "symlink",

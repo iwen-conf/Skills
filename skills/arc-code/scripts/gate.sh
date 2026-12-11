@@ -83,7 +83,7 @@ HUNK = re.compile(rb"^@@ -[0-9,]+ \+([0-9]+)")
 DIFF_OPTS = ["-U0", "--no-color", "--no-ext-diff", "--no-textconv"]
 TEST_DIRS = {"test", "tests", "Tests", "__tests__", "testdata", "fixtures", "spec", "specs", "e2e",
              "androidTest", "ohosTest", ".maestro"}
-TEST_FILE = re.compile(r"(?:^test_.*\.py|_test\.(?:go|py)|\.(?:test|spec)\.[cm]?[jt]sx?|_spec\.rb"
+TEST_FILE = re.compile(r"(?:^test_.*\.py|_test\.(?:go|py|dart)|\.(?:test|spec)\.[cm]?[jt]sx?|_spec\.rb"
                        r"|Tests?\.(?:java|kt|kts|swift|cs)|\.test\.ets|^conftest\.py)$")
 # A red run must fail inside a test; these mean the test never compiled, imported or ran.
 BUILD_ERROR = re.compile(r"\[build failed\]|\bundefined: |\bcannot find package\b|\bcould not compile\b"
@@ -1179,6 +1179,7 @@ def red_inputs(root, cwd, argv):
 
 def zero_tests_reported(text):
     positive = re.search(r"[1-9][0-9]* (?:passed|failed|passing|pass|fail)\b|^--- FAIL:|^Ran [1-9][0-9]* tests?\b"
+                         r"|All tests passed|\+[1-9][0-9]*:"
                          r"|^ok\s+[^\n]*(?<!\[no tests to run\])$", text, re.M)
     return bool(NO_TESTS.search(text) and not positive)
 
@@ -1594,6 +1595,7 @@ is_kind() {
     py) case $2 in *.py | *.pyi) return 0 ;; esac ;;
     rs) case $2 in *.rs) return 0 ;; esac ;;
     rsproj) case $2 in *.rs | Cargo.toml | */Cargo.toml | Cargo.lock | */Cargo.lock) return 0 ;; esac ;;
+    dart | dartproj) case $2 in *.dart | pubspec.yaml | */pubspec.yaml) return 0 ;; esac ;;
   esac
   return 1
 }
@@ -2070,6 +2072,37 @@ check_tests() {
     else
       run_tool "$ROOT/$r" cargo test --quiet
       tool_verdict "tests(rust$SFX)" "cargo test"
+    fi
+  done
+
+  group_by_marker dartproj 1 "" pubspec.yaml
+  for r in ${U_ROOTS[@]+"${U_ROOTS[@]}"}; do
+    any=1
+    sfx "$r"
+    files_for_root "$r"
+    TARGETS=()
+    if [ "$STRICT" -eq 1 ]; then
+      TARGETS=(test)
+    else
+      for f in ${R_EXIST[@]+"${R_EXIST[@]}"}; do
+        case $f in *_test.dart) TARGETS+=("$f") ;; esac
+      done
+    fi
+    if [ "$STRICT" -ne 1 ] && [ ${#R_EXIST[@]} -eq 0 ]; then
+      emit "tests(dart$SFX)" NOT_RUN "no changed Dart files"
+    elif [ "$STRICT" -ne 1 ] && [ ${#TARGETS[@]} -eq 0 ]; then
+      emit "tests(dart$SFX)" NOT_RUN "no Dart test files in changeset"
+    elif have flutter; then
+      run_tool "$ROOT/$r" flutter test --no-pub "${TARGETS[@]}"
+      tool_verdict "tests(dart$SFX)" "flutter test"
+    elif have dart; then
+      run_tool "$ROOT/$r" dart test "${TARGETS[@]}"
+      tool_verdict "tests(dart$SFX)" "dart test"
+    elif have mise; then
+      run_tool "$ROOT/$r" mise exec -- flutter test --no-pub "${TARGETS[@]}"
+      tool_verdict "tests(dart$SFX)" "mise exec -- flutter test"
+    else
+      emit "tests(dart$SFX)" NOT_RUN "flutter/dart not installed"
     fi
   done
 

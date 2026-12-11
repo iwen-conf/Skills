@@ -381,3 +381,101 @@ type policyMigrateResponse struct {
 	// Active 迁移后存储是否处于激活态
 	Active bool `json:"active"`
 }
+
+// primeDoctorProbe 描述从代码索引子引擎 doctor --format json 解析出的健康度快照
+type primeDoctorProbe struct {
+	// Healthy 代码索引与依赖工具是否全部就绪
+	Healthy bool `json:"healthy"`
+	// IndexAge 最近一次索引分片的年龄描述
+	IndexAge string `json:"index_age"`
+	// IndexStale 索引是否缺失或落后于最新源码
+	IndexStale bool `json:"index_stale"`
+	// TagsPresent 符号表 tags.json 是否存在
+	TagsPresent bool `json:"tags_present"`
+	// Advice 索引修复建议列表
+	Advice []string `json:"advice"`
+}
+
+// primeIndexSummary 描述 arc prime 输出的代码索引状态与推荐修复命令
+type primeIndexSummary struct {
+	// Available 代码索引子引擎二进制是否可调用
+	Available bool `json:"available"`
+	// Healthy 索引分片与辅助工具是否健康
+	Healthy bool `json:"healthy"`
+	// IndexStale 索引是否需要增量刷新
+	IndexStale bool `json:"index_stale"`
+	// IndexAge 索引年龄文本
+	IndexAge string `json:"index_age,omitempty"`
+	// TagsPresent 符号表是否已生成
+	TagsPresent bool `json:"tags_present"`
+	// NextAction 需要立即执行的索引修复命令（健康时为空）
+	NextAction string `json:"next_action,omitempty"`
+	// Advice 详细诊断建议列表
+	Advice []string `json:"advice,omitempty"`
+}
+
+// primeTaskSummary 描述 arc.db 中当前未完结活跃任务的精简摘要
+type primeTaskSummary struct {
+	// ID 任务唯一ID
+	ID string `json:"id"`
+	// Title 任务标题
+	Title string `json:"title"`
+	// Status 任务当前CAS状态
+	Status string `json:"status"`
+	// Version 任务当前CAS乐观锁版本
+	Version int `json:"version"`
+	// Updated 最近更新时间
+	Updated string `json:"updated"`
+}
+
+// primeLedgerSummary 描述仓库统一 TursoDB 状态账本与测试基线就绪度
+type primeLedgerSummary struct {
+	// Active .arc/arc.db 是否已初始化并激活
+	Active bool `json:"active"`
+	// Path 状态库相对路径
+	Path string `json:"path"`
+	// PendingIndexEvents 待刷新的索引事件队列条数
+	PendingIndexEvents int `json:"pending_index_events"`
+	// ActiveTasks 当前未进入 done 的任务列表（最多5条）
+	ActiveTasks []primeTaskSummary `json:"active_tasks"`
+	// TestEnvCount 已登记测试环境数
+	TestEnvCount int `json:"test_env_count"`
+	// TestActorCount 已登记测试角色账号数
+	TestActorCount int `json:"test_actor_count"`
+	// SeedEntityCount 已登记基准种子实体数
+	SeedEntityCount int `json:"seed_entity_count"`
+}
+
+// primeCommandGuide 描述面向 AI Agent 的单条意图到精确命令模板映射
+type primeCommandGuide struct {
+	// Step 检索或工作流阶段名称
+	Step string `json:"step"`
+	// Intent 适用场景与意图说明
+	Intent string `json:"intent"`
+	// Command 精确命令语法模板（显式区分位置参数与双横杠标志）
+	Command string `json:"command"`
+	// Example 可直接照搬替换的真实调用示例
+	Example string `json:"example"`
+}
+
+// primeResponse 描述 arc prime 输出的仓库实时态势与 AI 自举作战手册
+type primeResponse struct {
+	// Version 当前 arc CLI 版本号
+	Version string `json:"version"`
+	// RepoRoot 解析后的目标仓库根目录
+	RepoRoot string `json:"repo_root"`
+	// Branch 当前 Git 分支名（非 Git 目录为空）
+	Branch string `json:"branch,omitempty"`
+	// Head 当前 Git 短提交哈希
+	Head string `json:"head,omitempty"`
+	// DirtyFiles 非 .arc 工作区未提交/未跟踪文件数量
+	DirtyFiles int `json:"dirty_files"`
+	// Index 代码索引引擎实时健康状态
+	Index primeIndexSummary `json:"index"`
+	// Ledger 统一 TursoDB 状态账本与测试基线摘要
+	Ledger primeLedgerSummary `json:"ledger"`
+	// Redlines 严禁退化的 AI 行为红线列表
+	Redlines []string `json:"redlines"`
+	// Playbook 按意图排序的命令速查手册
+	Playbook []primeCommandGuide `json:"playbook"`
+}

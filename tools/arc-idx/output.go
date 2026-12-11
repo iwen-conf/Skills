@@ -13,6 +13,9 @@ func emitSearch(res *searchResult, format string) error {
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "## search %q", res.Query)
+	if res.Path != "" {
+		fmt.Fprintf(&b, " (path: %s)", res.Path)
+	}
 	if res.Profile != "" {
 		fmt.Fprintf(&b, " (profile: %s)", res.Profile)
 	}

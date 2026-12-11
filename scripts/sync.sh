@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Zero-venv installer & verifier for the 6-skill architecture across Claude Code, Codex, Grok Build, Gemini CLI, and Cursor.
-# Delegates all sync, Grok inline bundling, and validation to scripts/sync_engine.py (typed & linted).
+# Zero-venv installer & verifier for the 6-skill architecture across Claude Code, Codex, Grok Build, Gemini CLI, Pi, and Cursor.
+# Delegates all sync, Grok inline bundling, Pi shared-pool dedupe + AGENTS.md managed block sync, and validation to scripts/sync_engine.py.
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"

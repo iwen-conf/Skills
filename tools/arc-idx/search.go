@@ -3,9 +3,10 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"flag"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp/syntax"
 	"sort"
 	"strings"
@@ -19,6 +20,7 @@ import (
 // searchResult is the stable JSON shape emitted by `arc-idx search`.
 type searchResult struct {
 	Query      string       `json:"query"`
+	Path       string       `json:"path,omitempty"`
 	Profile    string       `json:"profile,omitempty"`
 	Engine     string       `json:"engine"` // "zoekt" or "rg-fallback"
 	FileCount  int          `json:"file_count"`
@@ -43,23 +45,29 @@ type lineMatch struct {
 }
 
 func cmdSearch(args []string) error {
-	fl := flag.NewFlagSet("search", flag.ExitOnError)
-	repoDir := fl.String("repo", ".", "repository root or any directory inside it")
-	profile := fl.String("profile", "", "restrict results to a config profile")
-	format := fl.String("format", "ai-md", "output format: json | ai-md")
-	maxDocs := fl.Int("max", 50, "maximum files to return")
-	contextLines := fl.Int("context", 0, "context lines around each match")
-	noIndex := fl.Bool("no-index", false, "skip zoekt and use ripgrep directly")
-	prodOnly := fl.Bool("prod-only", false, "exclude tests and markdown docs")
-	positional, err := parseInterleaved(fl, args)
+	sfs := newSubFlagSet("search")
+	repoDir := sfs.fl.String("repo", ".", "repository root or any directory inside it")
+	pathOpt := sfs.fl.String("path", "", "restrict results to a subdirectory, file, or target repository path")
+	profile := sfs.fl.String("profile", "", "restrict results to a config profile")
+	format := sfs.fl.String("format", "ai-md", "output format: json | ai-md")
+	maxDocs := sfs.fl.Int("max", 50, "maximum files to return")
+	contextLines := sfs.fl.Int("context", 0, "context lines around each match")
+	noIndex := sfs.fl.Bool("no-index", false, "skip zoekt and use ripgrep directly")
+	prodOnly := sfs.fl.Bool("prod-only", false, "exclude tests and markdown docs")
+	positional, err := sfs.parseInterleaved(args)
 	if err != nil {
 		return err
 	}
 	if len(positional) < 1 {
-		return fmt.Errorf("usage: arc idx search <zoekt-query> [--profile P] [--prod-only] [--format json|ai-md]")
+		return sfs.usageError("missing positional '<zoekt-query>' argument")
+	}
+	switch *format {
+	case "ai-md", "json":
+	default:
+		return sfs.usageError(fmt.Sprintf("unsupported --format %q (expected json|ai-md)", *format))
 	}
 	qstr := strings.Join(positional, " ")
-	repo, err := findRepo(*repoDir)
+	repo, pathScope, err := resolveRepoAndPathScope(*repoDir, *pathOpt)
 	if err != nil {
 		return err
 	}
@@ -72,18 +80,23 @@ func cmdSearch(args []string) error {
 	candidateMax := max(*maxDocs*8, 400)
 	var res *searchResult
 	if !*noIndex && hasShards(repo) {
-		res, err = zoektSearch(repo, qstr, m, candidateMax, *contextLines)
+		res, err = zoektSearch(repo, qstr, m, pathScope, candidateMax, *contextLines)
 	} else {
-		res, err = rgSearch(repo, qstr, m, candidateMax, *contextLines)
+		res, err = rgSearch(repo, qstr, m, pathScope, candidateMax, *contextLines)
 	}
 	if err != nil {
 		return err
 	}
 	rankAndFilterSearch(res, *prodOnly, *maxDocs)
 	res.Query = qstr
+	res.Path = pathScope
 	res.Profile = *profile
 	res.Duration = time.Since(start).Round(time.Millisecond).String()
-	recordUsageMetrics(repo.Root, res.Engine, qstr, *format, *prodOnly, res.MatchCount, 0)
+	usageQuery := qstr
+	if pathScope != "" {
+		usageQuery = qstr + " [path=" + pathScope + "]"
+	}
+	recordUsageMetrics(repo.Root, res.Engine, usageQuery, *format, *prodOnly, res.MatchCount, 0)
 	return emitSearch(res, *format)
 }
 
@@ -117,13 +130,26 @@ func rankAndFilterSearch(res *searchResult, prodOnly bool, maxDocs int) {
 	res.MatchCount = matchCount
 }
 
-func zoektSearch(repo *Repo, qstr string, m *profileMatcher, maxDocs, contextLines int) (*searchResult, error) {
+// zoektSearch 通过本地 Zoekt 索引执行查询并下推 profile 与 --path 文件范围约束
+// 请求体
+// repo 目标仓库上下文指针
+// qstr Zoekt 检索表达式字符串
+// m 已编译的 profile 匹配器指针
+// pathScope 规范化相对子路径或Glob过滤表达式
+// maxDocs 最大返回文件数
+// contextLines 匹配行上下文行数
+// 响应体
+// res 结构化搜索结果指针
+// err 查询解析、索引打开或检索超时错误
+func zoektSearch(repo *Repo, qstr string, m *profileMatcher, pathScope string, maxDocs, contextLines int) (*searchResult, error) {
+	// 1. 解析检索串并将 profile 与 --path 文件名过滤下推至 Zoekt 查询 AST
 	q, err := query.Parse(qstr)
 	if err != nil {
 		return nil, fmt.Errorf("query parse: %w", err)
 	}
-	q = query.Simplify(profileFileQuery(m, q))
+	q = query.Simplify(scopedFileQuery(m, pathScope, q))
 
+	// 2. 打开本地分片目录并执行带超时的 Zoekt 检索
 	searcher, err := zsearch.NewDirectorySearcher(repo.IndexDir)
 	if err != nil {
 		return nil, fmt.Errorf("open index %s: %w (run `arc idx index`)", repo.IndexDir, err)
@@ -146,7 +172,7 @@ func zoektSearch(repo *Repo, qstr string, m *profileMatcher, maxDocs, contextLin
 
 	res := &searchResult{Engine: "zoekt"}
 	for _, fm := range sr.Files {
-		if !m.match(fm.FileName) {
+		if !m.match(fm.FileName) || !matchesPathScope(fm.FileName, pathScope) {
 			continue
 		}
 		fr := fileResult{Path: fm.FileName, Language: fm.Language, Score: fm.Score}
@@ -200,10 +226,19 @@ func truncateLine(s string) string {
 	return string(r[:max]) + " …(truncated)"
 }
 
-// rgSearch is the index-free fallback: ripgrep with JSON events.
-// Only the pattern portion of the query is used; zoekt atoms like f:/lang:
-// are translated where possible.
-func rgSearch(repo *Repo, qstr string, m *profileMatcher, maxDocs, contextLines int) (*searchResult, error) {
+// rgSearch 在无 Zoekt 索引或显式 --no-index 时调用 ripgrep 执行回退检索并应用 --path 范围过滤
+// 请求体
+// repo 目标仓库上下文指针
+// qstr 原始检索表达式字符串
+// m 已编译的 profile 匹配器指针
+// pathScope 规范化相对子路径或Glob过滤表达式
+// maxDocs 最大返回文件数
+// contextLines 匹配行上下文行数
+// 响应体
+// res 结构化搜索结果指针
+// err ripgrep 缺失等环境错误
+func rgSearch(repo *Repo, qstr string, m *profileMatcher, pathScope string, maxDocs, contextLines int) (*searchResult, error) {
+	// 1. 定位 ripgrep 并翻译 Zoekt 原子与 --path 目标扫描目录
 	rgBin, err := exec.LookPath("rg")
 	if err != nil {
 		return nil, fmt.Errorf("no zoekt index and rg not installed; run `arc idx index`")
@@ -216,7 +251,17 @@ func rgSearch(repo *Repo, qstr string, m *profileMatcher, maxDocs, contextLines 
 	for _, d := range repo.Cfg.IgnoreDirs {
 		rgArgs = append(rgArgs, "--glob", "!"+d)
 	}
-	rgArgs = append(rgArgs, "--", pattern, ".")
+	target := "."
+	if pathScope != "" && !strings.ContainsAny(pathScope, "*?[") {
+		cleanScope := strings.Trim(strings.TrimPrefix(filepath.ToSlash(pathScope), "./"), "/")
+		if cleanScope != "" && cleanScope != "." {
+			if _, statErr := os.Stat(filepath.Join(repo.Root, filepath.FromSlash(cleanScope))); statErr != nil {
+				return &searchResult{Engine: "rg-fallback"}, nil
+			}
+			target = cleanScope
+		}
+	}
+	rgArgs = append(rgArgs, "--", pattern, target)
 	cmd := exec.Command(rgBin, rgArgs...)
 	cmd.Dir = repo.Root
 	out, _ := cmd.Output() // rg exits 1 on zero matches; that is not an error
@@ -244,7 +289,7 @@ func rgSearch(repo *Repo, qstr string, m *profileMatcher, maxDocs, contextLines 
 			continue
 		}
 		rel := strings.TrimPrefix(ev.Data.Path.Text, "./")
-		if !m.match(rel) {
+		if !m.match(rel) || !matchesPathScope(rel, pathScope) {
 			continue
 		}
 		fr, ok := byFile[rel]
@@ -328,4 +373,25 @@ func profileFileQuery(m *profileMatcher, base query.Q) query.Q {
 		return base
 	}
 	return query.NewAnd(qs...)
+}
+
+// scopedFileQuery 将 profile 规则与 --path 子路径范围一并下推至 Zoekt 文件名查询，避免全局截断漏检
+// 请求体
+// m 已编译的 profile 匹配器指针
+// pathScope 规范化相对子路径或Glob过滤表达式
+// base 原始解析后的 Zoekt 查询节点
+// 响应体
+// q 附加文件范围约束后的 Zoekt 查询节点
+func scopedFileQuery(m *profileMatcher, pathScope string, base query.Q) query.Q {
+	// 1. 先叠加 profile 文件名约束，再在指定 --path 时下推文件名正则约束
+	q := profileFileQuery(m, base)
+	re, err := pathScopeRegexp(pathScope)
+	if err != nil || re == nil {
+		return q
+	}
+	sre, err := syntax.Parse(re.String(), syntax.Perl)
+	if err != nil {
+		return q
+	}
+	return query.NewAnd(q, &query.Regexp{Regexp: sre, FileName: true})
 }

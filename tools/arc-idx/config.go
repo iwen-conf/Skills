@@ -90,29 +90,59 @@ type Repo struct {
 	PidFile  string // <MetaDir>/daemon.pid
 }
 
-// findRepo walks upward from dir looking for .ai-code-index/ or .git/.
+// findRepoMarkerRoot 自起始路径向上查找最近的 .ai-code-index 或 .git 仓库根目录（未找到返回空串）
+// 请求体
+// start 起始文件或目录路径
+// 响应体
+// root 解析符号链接后的仓库根目录绝对路径（无仓库标记时返回空字符串）
+func findRepoMarkerRoot(start string) string {
+	// 1. 将起始路径归一化为绝对目录路径（若为普通文件则取其父目录）
+	abs, err := filepath.Abs(start)
+	if err != nil {
+		return ""
+	}
+	probe := abs
+	if st, statErr := os.Stat(probe); statErr == nil && !st.IsDir() {
+		probe = filepath.Dir(probe)
+	}
+	// 2. 逐级向上探测 .ai-code-index 目录或 .git 目录/worktree文件
+	for {
+		if st, err := os.Stat(filepath.Join(probe, ".ai-code-index")); err == nil && st.IsDir() {
+			if resolved, rErr := filepath.EvalSymlinks(probe); rErr == nil {
+				return resolved
+			}
+			return probe
+		}
+		if _, err := os.Lstat(filepath.Join(probe, ".git")); err == nil {
+			if resolved, rErr := filepath.EvalSymlinks(probe); rErr == nil {
+				return resolved
+			}
+			return probe
+		}
+		parent := filepath.Dir(probe)
+		if parent == probe {
+			return ""
+		}
+		probe = parent
+	}
+}
+
+// findRepo 自起始路径向上查找仓库根标记（.ai-code-index 或 .git），加载配置并推导索引目录
+// 请求体
+// start 起始文件或目录路径
+// 响应体
+// repo 已解析的仓库上下文指针
+// err 路径解析或配置文件解码错误
 func findRepo(start string) (*Repo, error) {
+	// 1. 归一化起始目录并定位最近的仓库根标记（无标记时以起始目录自身作为根）
 	dir, err := filepath.Abs(start)
 	if err != nil {
 		return nil, err
 	}
-	probe := dir
-	root := ""
-	for {
-		if st, err := os.Stat(filepath.Join(probe, ".ai-code-index")); err == nil && st.IsDir() {
-			root = probe
-			break
-		}
-		if _, err := os.Lstat(filepath.Join(probe, ".git")); err == nil {
-			root = probe
-			break
-		}
-		parent := filepath.Dir(probe)
-		if parent == probe {
-			break
-		}
-		probe = parent
+	if st, statErr := os.Stat(dir); statErr == nil && !st.IsDir() {
+		dir = filepath.Dir(dir)
 	}
+	root := findRepoMarkerRoot(dir)
 	if root == "" {
 		// No marker found: treat the starting directory itself as the repo.
 		root = dir
@@ -120,6 +150,7 @@ func findRepo(start string) (*Repo, error) {
 	if resolved, err := filepath.EvalSymlinks(root); err == nil {
 		root = resolved
 	}
+	// 2. 加载 .ai-code-index/config.json 并补全默认忽略列表、扩展名白名单与缓存分片目录
 	r := &Repo{Root: root, Name: filepath.Base(root)}
 	r.MetaDir = filepath.Join(root, ".ai-code-index")
 	r.TagsFile = filepath.Join(r.MetaDir, "tags.json")

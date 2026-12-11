@@ -34,6 +34,8 @@ type astQueryResponse struct {
 
 // filesListResponse 描述 arc idx files --format json 的候选文件枚举响应
 type filesListResponse struct {
+	// Path 限定子路径范围（未指定或全仓时省略）
+	Path string `json:"path,omitempty"`
 	// Profile 过滤配置Profile名称
 	Profile string `json:"profile"`
 	// Count 命中文件总数
@@ -52,6 +54,8 @@ type langStatItem struct {
 
 // statsQueryResponse 描述 arc idx stats --format json 的代码规模统计响应
 type statsQueryResponse struct {
+	// Path 限定子路径范围（未指定或全仓时省略）
+	Path string `json:"path,omitempty"`
 	// Profile 过滤配置Profile名称
 	Profile string `json:"profile"`
 	// Total 汇总文件数与总行数

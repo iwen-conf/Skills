@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"flag"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -50,21 +49,47 @@ type skeletonFile struct {
 // 响应体
 // err 路径不存在或输出编码错误
 func cmdSkeleton(args []string) error {
-	// 1. 解析仓库目录、是否包含私有符号与输出格式标志
-	fl := flag.NewFlagSet("skeleton", flag.ExitOnError)
-	repoDir := fl.String("repo", ".", "repository root or any directory inside it")
-	includeAll := fl.Bool("all", false, "include unexported/private symbols")
-	formatMode := fl.String("format", "ai-md", "output format: json | ai-md")
-	positional, err := parseInterleaved(fl, args)
+	// 1. 解析仓库目录、可选 --path 目标、是否包含私有符号与输出格式标志
+	sfs := newSubFlagSet("skeleton")
+	repoDir := sfs.fl.String("repo", ".", "repository root or any directory inside it")
+	pathOpt := sfs.fl.String("path", "", "target file, directory, or nested repository path")
+	includeAll := sfs.fl.Bool("all", false, "include unexported/private symbols")
+	formatMode := sfs.fl.String("format", "ai-md", "output format: json | ai-md")
+	positional, err := sfs.parseInterleaved(args)
 	if err != nil {
 		return err
+	}
+	repo, pathScope, err := resolveRepoAndPathScope(*repoDir, *pathOpt)
+	if err != nil {
+		return err
+	}
+	isGlobScope := strings.ContainsAny(pathScope, "*?[")
+	if strings.TrimSpace(*pathOpt) != "" {
+		if isGlobScope {
+			if len(positional) == 0 {
+				positional = []string{"."}
+			}
+		} else if pathScope != "" {
+			if len(positional) == 0 {
+				positional = []string{pathScope}
+			} else {
+				for i, p := range positional {
+					if !filepath.IsAbs(p) {
+						if _, statErr := os.Stat(filepath.Join(repo.Root, p)); statErr != nil {
+							candidate := filepath.Join(pathScope, p)
+							if _, cErr := os.Stat(filepath.Join(repo.Root, candidate)); cErr == nil {
+								positional[i] = candidate
+							}
+						}
+					}
+				}
+			}
+		} else if len(positional) == 0 {
+			positional = []string{"."}
+		}
 	}
 	if len(positional) == 0 {
-		return fmt.Errorf("usage: arc idx skeleton <path...> [--all] [--format json|ai-md]")
-	}
-	repo, err := findRepo(*repoDir)
-	if err != nil {
-		return err
+		return sfs.usageError("missing positional <path...> (or --path SUB) target")
 	}
 	// 2. 展开目标文件与目录树收集去重后的候选相对路径
 	var targets []string
@@ -85,7 +110,7 @@ func cmdSkeleton(args []string) error {
 				rel = p
 			}
 			rel = filepath.ToSlash(rel)
-			if !seen[rel] {
+			if matchesPathScope(rel, pathScope) && !seen[rel] {
 				seen[rel] = true
 				targets = append(targets, rel)
 			}
@@ -106,7 +131,7 @@ func cmdSkeleton(args []string) error {
 				return nil
 			}
 			rel = filepath.ToSlash(rel)
-			if repo.ignoredFile(rel) || !isSkeletonExt(rel) {
+			if repo.ignoredFile(rel) || !isSkeletonExt(rel) || !matchesPathScope(rel, pathScope) {
 				return nil
 			}
 			if !seen[rel] {

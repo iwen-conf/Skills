@@ -13,7 +13,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import TypedDict
+from typing import Callable, TypedDict
 
 
 class ExternalPin(TypedDict, total=False):
@@ -28,6 +28,7 @@ class HostSpec(TypedDict, total=False):
     optional: bool
     ignore: list[str]
     adapter: str
+    adapter_target: str
 
 
 class HostProfiles(TypedDict, total=False):
@@ -41,6 +42,9 @@ class HostProfiles(TypedDict, total=False):
     external_pins: dict[str, ExternalPin]
     hosts: dict[str, HostSpec]
 
+
+MANAGED_ADAPTER_START = "<!-- ARC:MANAGED:START -->"
+MANAGED_ADAPTER_END = "<!-- ARC:MANAGED:END -->"
 
 LINK_RE = re.compile(
     r"(?:`|\[.*?\]\()(\.\.?/[A-Za-z0-9_./-]+|(?:scripts|references)/[A-Za-z0-9_./-]+|~/.agents/skills/[A-Za-z0-9_./-]+)(?:`|\))"
@@ -85,6 +89,58 @@ MANAGED_SCRIPTS = (
     "skills/check/scripts/push_summary.py",
     "tools/arc/smoke.sh",
 )
+
+
+def resolve_host_path(raw_path: str, host: str) -> Path:
+    """Resolve host config paths while honoring PI_CODING_AGENT_DIR for Pi."""
+    pi_dir = os.environ.get("PI_CODING_AGENT_DIR", "").strip()
+    if host == "pi" and pi_dir and raw_path.startswith("~/.pi/agent"):
+        suffix = raw_path[len("~/.pi/agent") :].lstrip("/")
+        base = Path(pi_dir).expanduser()
+        return base / suffix if suffix else base
+    return Path(raw_path).expanduser()
+
+
+def format_managed_adapter_block(adapter_path: Path) -> str:
+    """Wrap a host adapter file in deterministic managed markers."""
+    body = adapter_path.read_text(encoding="utf-8").strip()
+    return f"{MANAGED_ADAPTER_START}\n{body}\n{MANAGED_ADAPTER_END}"
+
+
+def merge_managed_adapter_text(existing: str, block: str) -> str:
+    """Insert or update the managed adapter block while preserving all user-authored text."""
+    start_idx = existing.find(MANAGED_ADAPTER_START)
+    end_idx = existing.find(MANAGED_ADAPTER_END)
+    if 0 <= start_idx < end_idx:
+        prefix = existing[:start_idx]
+        suffix = existing[end_idx + len(MANAGED_ADAPTER_END) :]
+        merged = f"{prefix}{block}{suffix}"
+        return merged.rstrip() + "\n"
+    if not existing.strip():
+        return block + "\n"
+    return existing.rstrip() + "\n\n" + block + "\n"
+
+
+def sync_managed_adapter(
+    adapter_src: Path,
+    adapter_dst: Path,
+    host: str,
+    move_to_backup: Callable[[Path, str], None],
+) -> None:
+    """Sync managed host instructions without clobbering user customizations or symlinks."""
+    block = format_managed_adapter_block(adapter_src)
+    existing = ""
+    if adapter_dst.is_symlink():
+        move_to_backup(adapter_dst, host)
+    elif adapter_dst.is_file():
+        existing = adapter_dst.read_text(encoding="utf-8")
+    elif adapter_dst.exists():
+        move_to_backup(adapter_dst, host)
+    merged = merge_managed_adapter_text(existing, block)
+    if adapter_dst.is_file() and existing == merged:
+        return
+    adapter_dst.parent.mkdir(parents=True, exist_ok=True)
+    adapter_dst.write_text(merged, encoding="utf-8")
 
 
 def build_inline_bundle(root: Path, src_dir: Path, name: str, managed: set[str]) -> str:
@@ -160,6 +216,7 @@ def workspace_host_targets(
     mapping: dict[str, tuple[str, Path, str]] = {
         "gemini": ("agents", ws_root / ".agents" / "skills", "symlink"),
         "codex": ("agents", ws_root / ".agents" / "skills", "symlink"),
+        "pi": ("agents", ws_root / ".agents" / "skills", "symlink"),
         "claude": ("claude", ws_root / ".claude" / "skills", "symlink"),
         "cursor": ("cursor", ws_root / ".cursor" / "skills", "symlink"),
         "grok": ("grok", ws_root / ".grok" / "skills", "inline_bundle"),
@@ -294,6 +351,11 @@ def check_all(root: Path, profiles: HostProfiles) -> int:
         if not (root / "skills" / "_shared" / shared_doc).is_file():
             errors.append(f"missing shared spec: skills/_shared/{shared_doc}")
 
+    for _, hspec in sorted(profiles.get("hosts", {}).items()):
+        adapter_rel = hspec.get("adapter", "").strip()
+        if adapter_rel and not (root / adapter_rel).is_file():
+            errors.append(f"missing declared host adapter: {adapter_rel}")
+
     for aux_md in sorted(
         [*root.glob("skills/*/references/*.md"), *root.glob("skills/_shared/*.md")]
     ):
@@ -347,15 +409,60 @@ def check_all(root: Path, profiles: HostProfiles) -> int:
                     f"pool: non-global skill '{wname}' still mounted globally in {pool}"
                 )
         configured_roots = {pool.resolve()}
+        active_pool_skills = {
+            name
+            for name in (global_skills | allowed_ext)
+            if (pool / name / "SKILL.md").is_file()
+        }
         for host, hspec in active_hosts:
-            hroot = Path(hspec["root"]).expanduser()
+            hroot = resolve_host_path(hspec["root"], host)
+            ignore = set(hspec.get("ignore", []))
+            mode = hspec.get("mode", "symlink")
+
+            adapter_rel = hspec.get("adapter", "").strip()
+            adapter_target_raw = hspec.get("adapter_target", "").strip()
+            if adapter_rel and adapter_target_raw:
+                adapter_src = root / adapter_rel
+                adapter_dst = resolve_host_path(adapter_target_raw, host)
+                if not adapter_dst.is_file() or adapter_dst.is_symlink():
+                    errors.append(
+                        f"{host}: managed host instructions missing at {adapter_dst} (run scripts/sync.sh)"
+                    )
+                elif adapter_src.is_file():
+                    expected_block = format_managed_adapter_block(adapter_src)
+                    if expected_block not in adapter_dst.read_text(encoding="utf-8"):
+                        errors.append(
+                            f"{host}: managed host instructions out of sync in {adapter_dst} (run scripts/sync.sh)"
+                        )
+
+            if mode == "shared_pool":
+                if hroot.is_dir():
+                    configured_roots.add(hroot.resolve())
+                    conflict_names = (
+                        active_pool_skills | non_global_skills | {"_shared"}
+                    ) - ignore
+                    dupes = sorted(
+                        p.name
+                        for p in hroot.iterdir()
+                        if not p.name.startswith(".") and p.name in conflict_names
+                    )
+                    if dupes:
+                        errors.append(
+                            f"{host}: duplicate skill(s) {dupes} in {hroot} conflict with shared pool {pool} (run scripts/sync.sh)"
+                        )
+                for name in sorted(global_skills):
+                    if not (pool / name / "SKILL.md").is_file():
+                        errors.append(
+                            f"{host}: missing shared-pool skill '{name}' in {pool}"
+                        )
+                continue
+
             if not hroot.is_dir():
                 errors.append(
                     f"{host}: declared installed host skill root is missing: {hroot}"
                 )
                 continue
             configured_roots.add(hroot.resolve())
-            ignore = set(hspec.get("ignore", []))
             if not (hroot / "_shared" / "contract.md").is_file():
                 errors.append(f"{host}: _shared/contract.md unreachable in {hroot}")
             if not (hroot / "_shared" / "web-frontend.md").is_file():
@@ -371,7 +478,7 @@ def check_all(root: Path, profiles: HostProfiles) -> int:
                 if not (sdir / "SKILL.md").is_file():
                     errors.append(f"{host}: missing installed skill '{name}'")
                     continue
-                if hspec.get("mode") == "inline_bundle":
+                if mode == "inline_bundle":
                     expected_bundle = build_inline_bundle(
                         root, root / "skills" / name, name, expected_repo_skills
                     )
@@ -569,11 +676,41 @@ def sync_all(root: Path, profiles: HostProfiles, prune_extra: bool) -> int:
     active_hosts = installed_hosts(profiles)
     synced_hosts: list[str] = []
     for host, hspec in active_hosts:
-        hroot = Path(hspec["root"]).expanduser()
-        hroot.mkdir(parents=True, exist_ok=True)
-        configured_roots.add(hroot.resolve())
+        hroot = resolve_host_path(hspec["root"], host)
         synced_hosts.append(host)
         ignore = set(hspec.get("ignore", []))
+        mode = hspec.get("mode", "symlink")
+
+        adapter_rel = hspec.get("adapter", "").strip()
+        adapter_target_raw = hspec.get("adapter_target", "").strip()
+        if adapter_rel and adapter_target_raw and (root / adapter_rel).is_file():
+            sync_managed_adapter(
+                root / adapter_rel,
+                resolve_host_path(adapter_target_raw, host),
+                host,
+                move_to_backup,
+            )
+
+        if mode == "shared_pool":
+            # Hosts like Pi scan ~/.agents/skills directly and emit duplicate warnings if
+            # the same skill also exists under ~/.pi/agent/skills. Archive only conflicting
+            # managed skills while leaving user-owned host skills untouched.
+            if hroot.is_dir():
+                configured_roots.add(hroot.resolve())
+                conflict_names = (
+                    set(all_active) | non_global_skills | {"_shared"}
+                ) - ignore
+                for entry in sorted(hroot.iterdir()):
+                    if entry.name.startswith(".") or entry.name in ignore:
+                        continue
+                    if entry.name in conflict_names or (
+                        entry.is_symlink() and not entry.exists()
+                    ):
+                        move_to_backup(entry, host)
+            continue
+
+        hroot.mkdir(parents=True, exist_ok=True)
+        configured_roots.add(hroot.resolve())
 
         for entry in sorted(hroot.iterdir()):
             if entry.name.startswith(".") or entry.name in ignore:
@@ -585,7 +722,7 @@ def sync_all(root: Path, profiles: HostProfiles, prune_extra: bool) -> int:
 
         force_symlink(pool / "_shared", hroot / "_shared")
 
-        if hspec.get("mode") == "inline_bundle":
+        if mode == "inline_bundle":
             for name in all_active:
                 src_dir = pool / name
                 dest_dir = hroot / name
@@ -654,6 +791,12 @@ def sync_all(root: Path, profiles: HostProfiles, prune_extra: bool) -> int:
 
     # Existing third-party links inherit pool updates without recreating their host directories.
     unmanaged = len(discover_linked_roots(pool, configured_roots))
+
+    if not archived:
+        try:
+            backup_root.rmdir()
+        except OSError:
+            pass
 
     force_symlink(root / "scripts" / "arc-wave.py", bin_dir / "arc-wave")
     ws_summary = (

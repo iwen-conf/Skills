@@ -1,6 +1,6 @@
 # Skills
 
-Six-skill architecture for **Claude Code**, **Codex**, **Grok Build**, **Gemini CLI**, and **Cursor**.
+Six-skill architecture for **Claude Code**, **Codex**, **Grok Build**, **Gemini CLI**, **Pi**, and **Cursor**.
 
 Actions are skills; tech stacks are shared references loaded only when touched.
 
@@ -32,7 +32,7 @@ Skills/
 │   ├── check/                # Gate-verified Git, pre-push 3-table ledger (push_summary.py), PR, release & CNB (references/)
 │   └── lazycat/              # Workspace-only (~/Documents/Code/Lazycat): intake -> boundary -> <=12MB LPK ship (references/manifest-spec.md) & update
 ├── docs/                     # Fine-grained 00-11 docs taxonomy (bootstrap/init/add-leaf/check --strict-cards) + repo engineering guides
-├── hosts/                    # Host profiles & adapters (claude, codex, grok, gemini, cursor)
+├── hosts/                    # Host profiles & adapters (claude, codex, grok, gemini, pi, cursor)
 ├── tests/                    # Automated pytest regression suites for gate.sh, arc-wave, docs_scaffold, push_summary & sync.sh
 ├── tools/                    # Go CLIs: arc, arc-idx, arc-verify
 └── scripts/                  # sync.sh (installer & verifier), install_arc.sh & arc-wave.py (wave planner + zero-residue parallel worktree spawn/merge/land/check)

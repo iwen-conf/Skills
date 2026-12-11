@@ -327,6 +327,28 @@ def test_high_leverage_playbooks_and_skill_contracts() -> None:
     for token in ("Bucket A", "Bucket B", "Bucket C"):
         assert token in audit_doc, f"missing {token!r} in appsec-and-review.md"
 
+    contract_doc = (REPO_ROOT / "skills" / "_shared" / "contract.md").read_text(
+        encoding="utf-8"
+    )
+    for token in (
+        "说人话/禁官腔",
+        "Cargo.toml",
+        "调整已锁定的依赖版本",
+        "发现什么 + 具体改哪 + 啥不动",
+    ):
+        assert token in contract_doc, f"missing {token!r} in contract.md"
+
+    granularity_doc = (
+        REPO_ROOT / "skills" / "arc-plan" / "references" / "task-granularity.md"
+    ).read_text(encoding="utf-8")
+    for token in (
+        "说人话”铁律",
+        "反例 vs 正例对照",
+        "调整已锁定的依赖版本",
+        "Cargo.toml",
+    ):
+        assert token in granularity_doc, f"missing {token!r} in task-granularity.md"
+
 
 def prepare_bun_gate(repo: Path, with_tests: bool = True) -> None:
     init_git_repo(repo)
@@ -827,3 +849,124 @@ def test_arc_wave_worktree_rejects_overlap_and_blocks_unverified_or_out_of_scope
         assert ps.returncode == 1
         assert "BLOCKED" in ps.stderr
         assert "dirty_worktree" in ps.stderr
+
+
+def test_arc_prime_mental_model_and_pi_shared_pool_sync(tmp_path: Path) -> None:
+    # 1. Verify arc prime mental model, positional ladder, and anti-fallback rules in skills & PI adapter.
+    contract_doc = (REPO_ROOT / "skills" / "_shared" / "contract.md").read_text(
+        encoding="utf-8"
+    )
+    for token in (
+        "arc prime --repo .",
+        "POSITIONAL",
+        "arc idx files [pattern]",
+        "arc idx skeleton <path...>",
+        ".arc/artifacts/",
+    ):
+        assert token in contract_doc, f"missing {token!r} in contract.md"
+
+    plan_doc = (REPO_ROOT / "skills" / "arc-plan" / "SKILL.md").read_text(
+        encoding="utf-8"
+    )
+    for token in (
+        "arc prime --repo .",
+        "../_shared/handoff.md",
+        "Defer heavy Stage-B scaffolding playbooks",
+    ):
+        assert token in plan_doc, f"missing {token!r} in arc-plan/SKILL.md"
+
+    pi_adapter = (REPO_ROOT / "hosts" / "PI.md").read_text(encoding="utf-8")
+    for token in (
+        "ARC_AGENT=pi",
+        "arc prime --repo .",
+        "POSITIONAL",
+        "arc idx skeleton",
+    ):
+        assert token in pi_adapter, f"missing {token!r} in hosts/PI.md"
+
+    # 2. Verify sync_engine.py handles Pi shared_pool deduplication + non-destructive ~/.pi/agent/AGENTS.md block sync.
+    fake_home = tmp_path / "home"
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir(parents=True)
+    pi_bin = fake_bin / "pi"
+    pi_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    pi_bin.chmod(0o755)
+
+    pi_agent_dir = fake_home / ".pi" / "agent"
+    pi_skills_dir = pi_agent_dir / "skills"
+    (pi_skills_dir / "arc-plan").mkdir(parents=True)
+    (pi_skills_dir / "arc-plan" / "SKILL.md").write_text(
+        "stale dupe\n", encoding="utf-8"
+    )
+    (pi_skills_dir / "custom-pi-skill").mkdir(parents=True)
+    (pi_skills_dir / "custom-pi-skill" / "SKILL.md").write_text(
+        "user owned\n", encoding="utf-8"
+    )
+    pi_agents_md = pi_agent_dir / "AGENTS.md"
+    pi_agents_md.write_text("# My Personal Pi Rules\nKeep concise.\n", encoding="utf-8")
+
+    ws_lazycat = tmp_path / "ws-lazycat"
+    ws_lazycat.mkdir(parents=True)
+    profiles_path = tmp_path / "profiles.json"
+    profiles_data = json.loads(
+        (REPO_ROOT / "hosts" / "host_profiles.json").read_text(encoding="utf-8")
+    )
+    profiles_data["workspace_skills"] = {"lazycat": [str(ws_lazycat)]}
+    profiles_data["catalog_skills"] = {}
+    profiles_data["external_targets"] = {}
+    profiles_data["external_pins"] = {}
+    profiles_path.write_text(json.dumps(profiles_data), encoding="utf-8")
+
+    env = {
+        **os.environ,
+        "HOME": str(fake_home),
+        "PATH": f"{fake_bin}{os.pathsep}/usr/bin{os.pathsep}/bin",
+        "PI_CODING_AGENT_DIR": "",
+    }
+    sync_script = REPO_ROOT / "scripts" / "sync_engine.py"
+    sync_res = subprocess.run(
+        [
+            sys.executable,
+            str(sync_script),
+            "--root",
+            str(REPO_ROOT),
+            "--profiles",
+            str(profiles_path),
+        ],
+        cwd=str(REPO_ROOT),
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert sync_res.returncode == 0, sync_res.stdout + sync_res.stderr
+
+    # Conflicting arc-plan in ~/.pi/agent/skills was archived; custom-pi-skill and shared ~/.agents/skills remain intact.
+    assert not (pi_skills_dir / "arc-plan").exists()
+    assert (pi_skills_dir / "custom-pi-skill" / "SKILL.md").is_file()
+    assert (fake_home / ".agents" / "skills" / "arc-plan" / "SKILL.md").is_file()
+
+    # Pre-existing user AGENTS.md content is preserved alongside the managed block, and --check passes.
+    merged_md = pi_agents_md.read_text(encoding="utf-8")
+    assert "# My Personal Pi Rules\nKeep concise." in merged_md
+    assert "<!-- ARC:MANAGED:START -->" in merged_md
+    assert "arc prime --repo ." in merged_md
+    assert "<!-- ARC:MANAGED:END -->" in merged_md
+
+    chk_res = subprocess.run(
+        [
+            sys.executable,
+            str(sync_script),
+            "--root",
+            str(REPO_ROOT),
+            "--profiles",
+            str(profiles_path),
+            "--check",
+        ],
+        cwd=str(REPO_ROOT),
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert chk_res.returncode == 0, chk_res.stdout + chk_res.stderr

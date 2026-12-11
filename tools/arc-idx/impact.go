@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -113,24 +112,25 @@ type WorldFlagHint struct {
 // 响应体
 // err 参数缺失、仓库读取或编码错误
 func cmdImpact(args []string) error {
-	// 1. 解析目标实体参数、生产过滤开关与输出格式标志
-	fl := flag.NewFlagSet("impact", flag.ExitOnError)
-	repoDir := fl.String("repo", ".", "repository root or any directory inside it")
-	prodOnly := fl.Bool("prod-only", true, "exclude test and doc files from code references")
-	formatMode := fl.String("format", "ai-md", "output format: json | ai-md")
-	positional, err := parseInterleaved(fl, args)
+	// 1. 解析目标实体参数、仓库/路径过滤开关与输出格式标志
+	sfs := newSubFlagSet("impact")
+	repoDir := sfs.fl.String("repo", ".", "repository root or any directory inside it")
+	pathOpt := sfs.fl.String("path", "", "restrict scan to a subdirectory, file, or target repository path")
+	prodOnly := sfs.fl.Bool("prod-only", true, "exclude test and doc files from code references")
+	formatMode := sfs.fl.String("format", "ai-md", "output format: json | ai-md")
+	positional, err := sfs.parseInterleaved(args)
 	if err != nil {
 		return err
 	}
 	if len(positional) < 1 {
-		return fmt.Errorf("usage: arc idx impact <entity-or-table.col> [--prod-only] [--format json|ai-md]")
+		return sfs.usageError("missing positional <entity-or-table.col> argument")
 	}
-	// 2. 定位仓库并执行跨层影响面扫描
-	repo, err := findRepo(*repoDir)
+	// 2. 定位仓库与可选子路径范围并执行跨层影响面扫描
+	repo, pathScope, err := resolveRepoAndPathScope(*repoDir, *pathOpt)
 	if err != nil {
 		return err
 	}
-	report, err := scanImpact(repo, positional[0], *prodOnly)
+	report, err := scanImpact(repo, positional[0], *prodOnly, pathScope)
 	if err != nil {
 		return err
 	}
@@ -151,12 +151,17 @@ func cmdImpact(args []string) error {
 // repo 已解析的仓库上下文指针
 // target 目标实体标识（如 users.id）
 // prodOnly 是否排除测试与文档文件
+// pathScopes 可选子路径过滤范围
 // 响应体
 // report 完整跨层影响面报告指针
 // err 枚举仓库文件失败错误
-func scanImpact(repo *Repo, target string, prodOnly bool) (*ImpactReport, error) {
+func scanImpact(repo *Repo, target string, prodOnly bool, pathScopes ...string) (*ImpactReport, error) {
 	// 1. 枚举仓库可索引文件并推导目标实体的多命名风格词元
-	files, err := walkRepo(repo)
+	pathScope := ""
+	if len(pathScopes) > 0 {
+		pathScope = pathScopes[0]
+	}
+	files, err := walkRepoScope(repo, pathScope)
 	if err != nil {
 		return nil, err
 	}
@@ -171,6 +176,9 @@ func scanImpact(repo *Repo, target string, prodOnly bool) (*ImpactReport, error)
 	camelLower := strings.ToLower(toPascal(singular) + "id")
 	// 2. 逐文件扫描SQL建表、ORM结构体、路由注册、异步消息与生产代码引用
 	for _, rel := range files {
+		if !matchesPathScope(rel, pathScope) {
+			continue
+		}
 		layer := pathLayer(rel)
 		if prodOnly && (layer == "doc" || layer == "test") {
 			continue
