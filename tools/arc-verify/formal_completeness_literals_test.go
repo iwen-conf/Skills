@@ -200,3 +200,38 @@ required_endings: []
 		}
 	}
 }
+
+// TestQntTlaActionBodiesExcludeTypeInvariantsTrailingValsAndActionHeader 验证TLA+ TypeOK/动作名头与Quint末尾val不导致G2假绿
+func TestQntTlaActionBodiesExcludeTypeInvariantsTrailingValsAndActionHeader(t *testing.T) {
+	tlaTypeOK := mustBuildCoverageView(t, "pay_typeok.tla", `---------------------------- MODULE PayTypeOK ----------------------------
+VARIABLES st_orders
+TypeOK == st_orders \in {"pending", "cooling", "paid"}
+Step_Pay == st_orders = "pending" /\ st_orders' = "paid"
+=============================================================================
+`)
+	if tlaTypeOK.coversStateTransition("orders", []string{"pending", "cooling"}, "paid") {
+		t.Fatal("unprimed TLA+ TypeOK invariant must not satisfy cooling -> paid transition")
+	}
+
+	tlaHeaderName := mustBuildCoverageView(t, "pay_header.tla", `---------------------------- MODULE PayHeader ----------------------------
+VARIABLES st_orders
+Paid == st_orders = "pending" /\ st_orders' = "cancelled"
+=============================================================================
+`)
+	if tlaHeaderName.coversStateTransition("orders", []string{"pending"}, "paid") {
+		t.Fatal("TLA+ action header name Paid == must not satisfy target state paid")
+	}
+
+	qntTrailingVal := mustBuildCoverageView(t, "pay_trailing.qnt", `module PayTrailing {
+  var st_orders: str
+  action tx_pay = all {
+    st_orders == "pending",
+    st_orders' = "paid"
+  }
+  val complete = Set("cooling", "paid").contains(st_orders)
+}
+`)
+	if qntTrailingVal.coversStateTransition("orders", []string{"pending", "cooling"}, "paid") {
+		t.Fatal("Quint trailing val complete must not leak cooling into the last action body")
+	}
+}

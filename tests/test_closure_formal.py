@@ -953,3 +953,124 @@ unresolved_edges:
     assert "ERROR=0 WARN=0" in res_waive.stdout
     assert "已豁免=2" in res_waive.stdout
     assert "[WARN] W" not in res_waive.stdout
+
+
+def test_round3_deep_var_effects_single_tx_post_commit_and_standalone_r23_waiver(
+    tmp_path: Path,
+) -> None:
+    """Prove = N & AST single-transition effects, nullable_* identifiers, single-tx post_commit_emits dynamic reachability, and standalone R23 waivers."""
+    spec = tmp_path / "deep_effects.closure.yaml"
+    spec.write_text(
+        """meta:
+  name: deep-effects-single-tx
+  version: 1
+model_options:
+  interleave_internal: true
+  simulate_crash_mid_cascade: true
+variables:
+  nullable_pool: { init: 100, min: 0, max: 100 }
+  flag_done: { init: 0, min: 0, max: 1 }
+actors:
+  user: { kind: human }
+  system: { kind: system }
+events:
+  open_job: { source: actor }
+  start_job: { source: actor }
+  ev_next: { source: internal }
+  reset_job: { source: timer, after: "5m" }
+resources: {}
+tx_scopes:
+  TX_ONE:
+    manager: "TxManager"
+    atomic_transitions: [T_STEP1]
+    tables: [job]
+    post_commit_emits: [ev_next]
+requirements:
+  REQ-DEEP: "single-tx post_commit_emits and AST/=N effects"
+entities:
+  job:
+    states: [init, step1, done_step2, aborted]
+    initial: init
+    terminal: [done_step2, aborted]
+    created_by: { event: open_job, actor: user }
+    transitions:
+      - { id: T_STEP1, from: init, event: start_job, actor: user, to: step1, kind: normal, tx_scope: TX_ONE, effects: { nullable_pool: "nullable_pool - 15" }, feedback: "started" }
+      - { id: T_STEP2, from: step1, event: ev_next, actor: system, to: done_step2, kind: normal, effects: { nullable_pool: "= 0", flag_done: "= 1" } }
+      - { id: T_ABORT_INIT, from: init, event: reset_job, actor: system, to: aborted, kind: exception }
+      - { id: T_ABORT_S1, from: step1, event: reset_job, actor: system, to: aborted, kind: exception }
+    ignores:
+      - { event: open_job, states: ["@others"], reason: "idem" }
+      - { event: start_job, states: ["@others"], reason: "idem" }
+      - { event: ev_next, states: ["@others"], reason: "idem" }
+      - { event: reset_job, states: ["@terminal"], reason: "term" }
+    race_policy:
+      init: "CAS"
+      step1: "CAS"
+    fields:
+      status: { writers: [T_STEP1, T_STEP2, T_ABORT_INIT, T_ABORT_S1], readers: ["@query"] }
+scenarios:
+  S1: { type: normal, entity: job, req: [REQ-DEEP], steps: [T_STEP1, T_STEP2] }
+  S2: { type: exception, entity: job, req: [REQ-DEEP], steps: [T_ABORT_INIT] }
+  S3: { type: exception, entity: job, req: [REQ-DEEP], steps: [T_STEP1, T_ABORT_S1] }
+invariants:
+  - id: INV-POOL-RESET
+    desc: "done_step2 时 nullable_pool 必为整数 0 且 flag_done 为 1"
+    expr: "job != 'done_step2' or (nullable_pool == 0 and flag_done == 1)"
+waivers:
+  - { rule: R23, target: N01_audit, reason: "audit log outside domain model" }
+""",
+        encoding="utf-8",
+    )
+
+    # 1. Standalone check (WITHOUT --api-closure) must pass ERROR=0 WARN=0 (no false [WARN] W for R23 API-closure waiver)
+    res_standalone = run_py(CHECK_CLOSURE, "check", "--json", str(spec))
+    assert res_standalone.returncode == 0, res_standalone.stdout + res_standalone.stderr
+    assert "ERROR=0 WARN=0" in res_standalone.stdout
+    assert "[WARN] W" not in res_standalone.stdout
+
+    # 2. Prove dynamic model_check actually reached done_step2 via single-tx TX_ONE.post_commit_emits=[ev_next]:
+    #    add an invariant forbidding done_step2 -> MUST fail with R14 counterexample!
+    probe_spec = tmp_path / "deep_reach_probe.closure.yaml"
+    probe_spec.write_text(
+        spec.read_text(encoding="utf-8").replace(
+            "expr: \"job != 'done_step2' or (nullable_pool == 0 and flag_done == 1)\"",
+            "expr: \"job != 'done_step2'\"",
+        ),
+        encoding="utf-8",
+    )
+    res_probe = run_py(CHECK_CLOSURE, "check", str(probe_spec))
+    assert res_probe.returncode == 1
+    assert "[ERROR] R14 INV-POOL-RESET" in res_probe.stdout
+
+    # 3. Exported TLA+ and Quint single-transition Step_* must compile AST effect "nullable_pool - 15" & "= 0"
+    tla_text = run_py(CHECK_CLOSURE, "export-tla", str(spec)).stdout
+    qnt_text = run_py(CHECK_CLOSURE, "export-quint", str(spec)).stdout
+    assert "nullable_pool' = (nullable_pool - 15)" in tla_text
+    assert "nullable_pool' = 0" in tla_text
+    assert "nullable_pool' = (nullable_pool - 15)" in qnt_text
+    assert "nullable_pool' = 0" in qnt_text
+
+    # 4. With --api-closure, a typo'd R23 waiver (N99_nonexistent) must still emit [WARN] W!
+    manifest = tmp_path / "deep.api-closure.yaml"
+    manifest.write_text(
+        """schema_version: 1
+leaf_nodes:
+  - node_id: N01_audit
+    symbol: AuditRepo.Insert
+    mutating: true
+    state_effects:
+      - operation: CREATE
+        table: audit_logs
+""",
+        encoding="utf-8",
+    )
+    typo_spec = tmp_path / "deep_typo_waiver.closure.yaml"
+    typo_spec.write_text(
+        spec.read_text(encoding="utf-8")
+        + '  - { rule: R23, target: N99_nonexistent, reason: "typo target" }\n',
+        encoding="utf-8",
+    )
+    res_typo = run_py(
+        CHECK_CLOSURE, "check", "--api-closure", str(manifest), str(typo_spec)
+    )
+    assert "[WARN] W R23:N99_nonexistent" in res_typo.stdout

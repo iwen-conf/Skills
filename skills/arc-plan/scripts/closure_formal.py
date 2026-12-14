@@ -276,18 +276,58 @@ _ALLOWED_NODES = (
 )
 
 
+_EXPR_LITERAL_MAP = {"true": "True", "false": "False", "null": "None"}
+_RE_EXPR_WORD = re.compile(r"\b(?:true|false|null)\b")
+
+
+def _normalize_expr_literals(raw: str) -> str:
+    """Normalize &&/|| and bare true/false/null keywords outside quoted strings without mutating identifiers."""
+    out: list[str] = []
+    buf: list[str] = []
+    i = 0
+    n = len(raw)
+
+    def _flush_code() -> None:
+        if not buf:
+            return
+        seg = "".join(buf)
+        buf.clear()
+        seg = seg.replace("&&", " and ").replace("||", " or ")
+        seg = _RE_EXPR_WORD.sub(lambda m: _EXPR_LITERAL_MAP[m.group(0)], seg)
+        out.append(seg)
+
+    while i < n:
+        ch = raw[i]
+        if ch in ("'", '"'):
+            _flush_code()
+            quote = ch
+            lit = [ch]
+            i += 1
+            while i < n:
+                c = raw[i]
+                lit.append(c)
+                if c == "\\" and i + 1 < n:
+                    i += 1
+                    lit.append(raw[i])
+                    i += 1
+                    continue
+                i += 1
+                if c == quote:
+                    break
+            out.append("".join(lit))
+            continue
+        buf.append(ch)
+        i += 1
+    _flush_code()
+    return "".join(out)
+
+
 def parse_safe_expr(expr: str) -> ast.Expression | None:
     """Parse a side-effect-free guard/invariant/effect expression via AST whitelist."""
     raw = (expr or "").strip()
     if not raw:
         return None
-    normalized = (
-        raw.replace("&&", " and ")
-        .replace("||", " or ")
-        .replace("true", "True")
-        .replace("false", "False")
-        .replace("null", "None")
-    )
+    normalized = _normalize_expr_literals(raw)
     try:
         tree = ast.parse(normalized, mode="eval")
     except SyntaxError:
@@ -424,20 +464,30 @@ def apply_var_effects(
     for k, expr in effects.items():
         if k not in vidx:
             continue
-        if isinstance(expr, (int, bool, float)):
+        if isinstance(expr, bool):
             new_val: Any = expr
+        elif isinstance(expr, (int, float)):
+            new_val = expr
         else:
             raw = str(expr).strip()
-            if re.fullmatch(r"[+-]\d+", raw) and isinstance(
-                vlist[vidx[k]], (int, float)
+            if (
+                re.fullmatch(r"[+-]\d+", raw)
+                and isinstance(vlist[vidx[k]], (int, float))
+                and not isinstance(vlist[vidx[k]], bool)
             ):
                 new_val = vlist[vidx[k]] + int(raw)
             else:
-                tree = parse_safe_expr(raw)
-                if tree is None:
-                    new_val = raw
+                m_eq = re.fullmatch(r"=\s*(-?\d+)", raw)
+                if m_eq:
+                    new_val = int(m_eq.group(1))
+                elif raw.lower() in ("true", "false"):
+                    new_val = raw.lower() == "true"
                 else:
-                    new_val = eval_safe_tree(tree, local_env)
+                    tree = parse_safe_expr(raw)
+                    if tree is None:
+                        new_val = raw
+                    else:
+                        new_val = eval_safe_tree(tree, local_env)
         spec = var_specs.get(k, {})
         if isinstance(new_val, (int, float)) and not isinstance(new_val, bool):
             vmin = spec.get("min")
@@ -745,7 +795,17 @@ def _snake(name: str) -> str:
     return out if out and out[0].isalpha() else "tx_" + out
 
 
-def _format_var_effect_tla(vn: str, raw: Any) -> str | None:
+def _format_var_effect_tla(
+    vn: str,
+    raw: Any,
+    ent_names: list[str] | None = None,
+    res_names: list[str] | None = None,
+    var_names: list[str] | None = None,
+) -> str | None:
+    if isinstance(raw, bool):
+        return f"{vn}' = {'TRUE' if raw else 'FALSE'}"
+    if isinstance(raw, int):
+        return f"{vn}' = {raw}"
     s = str(raw).strip()
     if re.fullmatch(r"[+-]\d+", s):
         op = "+" if s[0] == "+" else "-"
@@ -754,10 +814,30 @@ def _format_var_effect_tla(vn: str, raw: Any) -> str | None:
         return f"{vn}' = {s[1:].strip()}"
     if s.lower() in ("true", "false"):
         return f"{vn}' = {'TRUE' if s.lower() == 'true' else 'FALSE'}"
-    return None
+    tree = parse_safe_expr(s)
+    if tree is None:
+        return None
+    ents = list(ent_names or ())
+    ress = list(res_names or ())
+    vnames = list(var_names) if var_names is not None else [vn]
+    known = set(ents) | set(ress) | set(vnames)
+    if not expr_identifiers(tree).issubset(known):
+        return None
+    compiled = _compile_ast_node(tree, "tla", ents, ress, vnames)
+    return f"{vn}' = {compiled}" if compiled is not None else None
 
 
-def _format_var_effect_quint(vn: str, raw: Any) -> str | None:
+def _format_var_effect_quint(
+    vn: str,
+    raw: Any,
+    ent_names: list[str] | None = None,
+    res_names: list[str] | None = None,
+    var_names: list[str] | None = None,
+) -> str | None:
+    if isinstance(raw, bool):
+        return f"{vn}' = {'true' if raw else 'false'}"
+    if isinstance(raw, int):
+        return f"{vn}' = {raw}"
     s = str(raw).strip()
     if re.fullmatch(r"[+-]\d+", s):
         op = "+" if s[0] == "+" else "-"
@@ -766,7 +846,17 @@ def _format_var_effect_quint(vn: str, raw: Any) -> str | None:
         return f"{vn}' = {s[1:].strip()}"
     if s.lower() in ("true", "false"):
         return f"{vn}' = {s.lower()}"
-    return None
+    tree = parse_safe_expr(s)
+    if tree is None:
+        return None
+    ents = list(ent_names or ())
+    ress = list(res_names or ())
+    vnames = list(var_names) if var_names is not None else [vn]
+    known = set(ents) | set(ress) | set(vnames)
+    if not expr_identifiers(tree).issubset(known):
+        return None
+    compiled = _compile_ast_node(tree, "quint", ents, ress, vnames)
+    return f"{vn}' = {compiled}" if compiled is not None else None
 
 
 def _compile_ast_node(
@@ -1175,7 +1265,9 @@ def export_tla(m: Any) -> str:
                 touched.add(f"res_{r}")
             for vn, raw_eff in (e.created.get("effects") or {}).items():
                 if vn in var_names:
-                    eff_stmt = _format_var_effect_tla(vn, raw_eff)
+                    eff_stmt = _format_var_effect_tla(
+                        vn, raw_eff, ent_names, res_names, var_names
+                    )
                     if eff_stmt:
                         lines.append(f"  /\\ {eff_stmt}")
                         touched.add(vn)
@@ -1206,7 +1298,9 @@ def export_tla(m: Any) -> str:
                 touched.add(f"res_{r}")
             for vn, raw_eff in (t.effects or {}).items():
                 if vn in var_names:
-                    eff_stmt = _format_var_effect_tla(vn, raw_eff)
+                    eff_stmt = _format_var_effect_tla(
+                        vn, raw_eff, ent_names, res_names, var_names
+                    )
                     if eff_stmt:
                         lines.append(f"  /\\ {eff_stmt}")
                         touched.add(vn)
@@ -1327,7 +1421,9 @@ def export_quint(m: Any) -> str:
                 touched.add(f"res_{r}")
             for vn, raw_eff in (e.created.get("effects") or {}).items():
                 if vn in var_specs:
-                    eff_stmt = _format_var_effect_quint(vn, raw_eff)
+                    eff_stmt = _format_var_effect_quint(
+                        vn, raw_eff, ent_names, res_names, list(var_specs)
+                    )
                     if eff_stmt:
                         stmts.append(f"    {eff_stmt}")
                         touched.add(vn)
@@ -1360,7 +1456,9 @@ def export_quint(m: Any) -> str:
                 touched.add(f"res_{r}")
             for vn, raw_eff in (t.effects or {}).items():
                 if vn in var_specs:
-                    eff_stmt = _format_var_effect_quint(vn, raw_eff)
+                    eff_stmt = _format_var_effect_quint(
+                        vn, raw_eff, ent_names, res_names, list(var_specs)
+                    )
                     if eff_stmt:
                         stmts.append(f"    {eff_stmt}")
                         touched.add(vn)

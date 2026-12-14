@@ -501,9 +501,14 @@ func (idx *goRepoASTIndex) walkGoStmtList(stmts []ast.Stmt, wctx *goWalkContext)
 						}
 						for i, name := range vs.Names {
 							if tName != "" {
-								wctx.LocalVars[name.Name] = tName
+								wctx.LocalVars[name.Name] = idx.canonicalizeTypeExpr(wctx.Fi, tName)
 							}
 							if i < len(vs.Values) {
+								if tName == "" {
+									if inferred := idx.inferGoAssignedExprType(vs.Values[i], wctx); inferred != "" {
+										wctx.LocalVars[name.Name] = inferred
+									}
+								}
 								if lit, ok := evalStaticGoString(vs.Values[i], idx.mergeConsts(wctx)); ok {
 									wctx.LocalStrings[name.Name] = lit
 								}
@@ -614,6 +619,10 @@ func (idx *goRepoASTIndex) walkGoStmtList(stmts []ast.Stmt, wctx *goWalkContext)
 		case *ast.SendStmt:
 			idx.inspectGoExprForActions(s.Chan, wctx)
 			idx.inspectGoExprForActions(s.Value, wctx)
+		case *ast.LabeledStmt:
+			if s.Stmt != nil {
+				idx.walkGoStmtList([]ast.Stmt{s.Stmt}, wctx)
+			}
 		case *ast.GoStmt:
 			line := idx.Fset.Position(s.Pos()).Line
 			wctx.Meta.Actions = append(wctx.Meta.Actions, closureRawAction{
@@ -650,7 +659,21 @@ func (idx *goRepoASTIndex) walkGoStmtList(stmts []ast.Stmt, wctx *goWalkContext)
 // 响应体
 // 无
 func (idx *goRepoASTIndex) handleGoAssignStmt(s *ast.AssignStmt, wctx *goWalkContext) {
-	// 1. 推导左侧变量类型、追踪派生事务上下文/句柄，并扫描右侧调用表达式
+	// 1. 优先支持单调用多返回值解构（如 ok, helper, err := f.TryBuild()）的位置类型推导
+	if len(s.Rhs) == 1 && len(s.Lhs) > 1 {
+		if call, ok := s.Rhs[0].(*ast.CallExpr); ok {
+			resTypes := idx.inferGoCallResultTypes(call, wctx)
+			for k, lhsExpr := range s.Lhs {
+				if k >= len(resTypes) {
+					break
+				}
+				if id, isID := lhsExpr.(*ast.Ident); isID && id.Name != "_" && resTypes[k] != "" && resTypes[k] != "error" {
+					wctx.LocalVars[id.Name] = resTypes[k]
+				}
+			}
+		}
+	}
+	// 2. 推导左侧变量类型、追踪派生事务上下文/句柄，并扫描右侧调用表达式
 	for i, rhs := range s.Rhs {
 		var lhsIdent *ast.Ident
 		if i < len(s.Lhs) {
@@ -664,6 +687,23 @@ func (idx *goRepoASTIndex) handleGoAssignStmt(s *ast.AssignStmt, wctx *goWalkCon
 			}
 			if inferred := idx.inferGoAssignedExprType(rhs, wctx); inferred != "" {
 				wctx.LocalVars[lhsIdent.Name] = inferred
+			}
+			if rhsIdent, ok := rhs.(*ast.Ident); ok {
+				if wctx.CtxParamVars[rhsIdent.Name] {
+					wctx.CtxParamVars[lhsIdent.Name] = true
+				} else {
+					delete(wctx.CtxParamVars, lhsIdent.Name)
+				}
+				if wctx.ActiveTxVars[rhsIdent.Name] {
+					wctx.ActiveTxVars[lhsIdent.Name] = true
+				} else {
+					delete(wctx.ActiveTxVars, lhsIdent.Name)
+				}
+				if wctx.OuterNonTxCtxVars[rhsIdent.Name] {
+					wctx.OuterNonTxCtxVars[lhsIdent.Name] = true
+				} else {
+					delete(wctx.OuterNonTxCtxVars, lhsIdent.Name)
+				}
 			}
 			if call, ok := rhs.(*ast.CallExpr); ok {
 				callFun := goShortExpr(call.Fun)
@@ -691,19 +731,34 @@ func (idx *goRepoASTIndex) handleGoAssignStmt(s *ast.AssignStmt, wctx *goWalkCon
 					})
 					continue
 				}
+				varType := wctx.LocalVars[lhsIdent.Name]
+				isCtxRes := strings.HasPrefix(callFun, "context.With") ||
+					varType == "context.Context" ||
+					strings.HasSuffix(varType, ".Context")
+				passesOuterOnly := idx.callPassesOuterNonTxCtx(call, wctx) && !idx.callUsesNonCtxTxHandle(call, wctx)
 				if callUsesBackgroundCtx(call) || strings.HasPrefix(callFun, "context.Background") || strings.HasPrefix(callFun, "context.TO"+"DO") {
 					delete(wctx.CtxParamVars, lhsIdent.Name)
 					delete(wctx.ActiveTxVars, lhsIdent.Name)
+					delete(wctx.OuterNonTxCtxVars, lhsIdent.Name)
+				} else if passesOuterOnly {
+					delete(wctx.CtxParamVars, lhsIdent.Name)
+					delete(wctx.ActiveTxVars, lhsIdent.Name)
+					if isCtxRes {
+						wctx.OuterNonTxCtxVars[lhsIdent.Name] = true
+					}
 				} else if idx.callUsesActiveTx(call, wctx) || idx.callPropagatesFuncCtx(call, wctx) {
-					isCtxRes := strings.HasPrefix(callFun, "context.With") ||
-						wctx.LocalVars[lhsIdent.Name] == "context.Context" ||
-						strings.HasSuffix(wctx.LocalVars[lhsIdent.Name], ".Context")
 					if isCtxRes {
 						wctx.CtxParamVars[lhsIdent.Name] = true
 						delete(wctx.OuterNonTxCtxVars, lhsIdent.Name)
-					}
-					if idx.callUsesActiveTx(call, wctx) || wctx.ActiveTxGroup != "" {
+						if wctx.ActiveTxGroup != "" {
+							wctx.ActiveTxVars[lhsIdent.Name] = true
+						}
+					} else if idx.callUsesActiveTx(call, wctx) && idx.isGoTxCarrierCall(selName, varType, call, wctx) {
 						wctx.ActiveTxVars[lhsIdent.Name] = true
+						delete(wctx.OuterNonTxCtxVars, lhsIdent.Name)
+					} else {
+						delete(wctx.ActiveTxVars, lhsIdent.Name)
+						delete(wctx.CtxParamVars, lhsIdent.Name)
 					}
 				}
 			}
@@ -793,11 +848,12 @@ func (idx *goRepoASTIndex) inspectGoExprForActions(expr ast.Expr, wctx *goWalkCo
 // 响应体
 // 无
 func (idx *goRepoASTIndex) handleGoCallExpr(call *ast.CallExpr, wctx *goWalkContext) {
-	// 1. 识别方法名、源码行号及是否涉及当前事务句柄
+	// 1. 识别方法名、源码行号及是否涉及当前事务句柄（若仅误传外层非事务 ctx 则强行判定为未用事务）
 	line := idx.Fset.Position(call.Pos()).Line
 	method := goCallMethodName(call)
 	callStr := goShortExpr(call.Fun)
-	usesTx := idx.callUsesActiveTx(call, wctx)
+	passesOuterOnly := idx.callPassesOuterNonTxCtx(call, wctx) && !idx.callUsesNonCtxTxHandle(call, wctx)
+	usesTx := !passesOuterOnly && idx.callUsesActiveTx(call, wctx)
 
 	// 2. 识别闭包型事务管理器（WithTx / InTx / WithinTx / RunInTx / Transaction / BeginFunc），并严格隔离外层非事务 ctx
 	if isGoTxClosureMethod(method) {
@@ -834,23 +890,33 @@ func (idx *goRepoASTIndex) handleGoCallExpr(call *ast.CallExpr, wctx *goWalkCont
 					TxManagerKind:  callStr,
 					TxGroupLocalID: wctx.ActiveTxGroup,
 				})
-			}
-			if funcLit.Type.Params != nil && len(funcLit.Type.Params.List) > 0 && len(funcLit.Type.Params.List[0].Names) > 0 {
-				txField := funcLit.Type.Params.List[0]
-				txParamName := txField.Names[0].Name
-				txParamType := goExprTypeName(txField.Type)
-				wctx.ActiveTxVar = txParamName
-				wctx.ActiveTxVars = map[string]bool{txParamName: true}
-				wctx.LocalVars[txParamName] = txParamType
 				wctx.OuterNonTxCtxVars = cloneBoolSet(prevOuterNonTx)
 				for k := range prevCtxParams {
-					if k != txParamName {
-						wctx.OuterNonTxCtxVars[k] = true
-					}
+					wctx.OuterNonTxCtxVars[k] = true
 				}
 				wctx.CtxParamVars = map[string]bool{}
-				if txParamType == "context.Context" || strings.HasSuffix(txParamType, ".Context") {
-					wctx.CtxParamVars[txParamName] = true
+				wctx.ActiveTxVars = map[string]bool{}
+				wctx.ActiveTxVar = ""
+			}
+			if funcLit.Type.Params != nil {
+				for _, pField := range funcLit.Type.Params.List {
+					pType := goExprTypeName(pField.Type)
+					canonType := idx.canonicalizeTypeExpr(wctx.Fi, pType)
+					isCtx := pType == "context.Context" || strings.HasSuffix(pType, ".Context")
+					for _, pn := range pField.Names {
+						if pn.Name == "_" {
+							continue
+						}
+						wctx.LocalVars[pn.Name] = canonType
+						delete(wctx.OuterNonTxCtxVars, pn.Name)
+						wctx.ActiveTxVars[pn.Name] = true
+						if wctx.ActiveTxVar == "" {
+							wctx.ActiveTxVar = pn.Name
+						}
+						if isCtx {
+							wctx.CtxParamVars[pn.Name] = true
+						}
+					}
 				}
 			}
 			idx.walkGoStmtList(funcLit.Body.List, wctx)
@@ -903,9 +969,21 @@ func (idx *goRepoASTIndex) handleGoCallExpr(call *ast.CallExpr, wctx *goWalkCont
 		return
 	}
 
-	// 4. 识别 errgroup.Go / workerPool.Submit 等异步任务派发
+	// 4. 识别 errgroup.Go / workerPool.Submit 等异步任务派发（支持任意实参位置的 FuncLit）
 	if (method == "Go" || method == "Submit") && len(call.Args) > 0 {
-		if fl, ok := call.Args[0].(*ast.FuncLit); ok && fl.Body != nil {
+		var asyncFL *ast.FuncLit
+		for _, arg := range call.Args {
+			if fl, ok := arg.(*ast.FuncLit); ok && fl.Body != nil {
+				asyncFL = fl
+				break
+			}
+		}
+		if asyncFL != nil {
+			for _, arg := range call.Args {
+				if arg != asyncFL {
+					idx.inspectGoExprForActions(arg, wctx)
+				}
+			}
 			wctx.Meta.Actions = append(wctx.Meta.Actions, closureRawAction{
 				Kind:          "async_spawn",
 				Line:          line,
@@ -919,12 +997,27 @@ func (idx *goRepoASTIndex) handleGoCallExpr(call *ast.CallExpr, wctx *goWalkCont
 			asyncCtx.ActiveTxVars = map[string]bool{}
 			asyncCtx.CtxParamVars = map[string]bool{}
 			asyncCtx.OuterNonTxCtxVars = map[string]bool{}
-			idx.walkGoStmtList(fl.Body.List, &asyncCtx)
+			idx.walkGoStmtList(asyncFL.Body.List, &asyncCtx)
 			return
 		}
 	}
 
-	// 5. 先按 Go 求值顺序递归扫描链式接收者调用与所有实参/回调闭包（防 fmt.Errorf/retry.Do 吞掉嵌套业务调用）
+	// 5. 先处理立即执行闭包（IIFE 及 defer func(){...}()），再按求值顺序扫描链式接收者与全部实参/回调闭包
+	funExpr := call.Fun
+	for {
+		pe, ok := funExpr.(*ast.ParenExpr)
+		if !ok {
+			break
+		}
+		funExpr = pe.X
+	}
+	if fl, isIIFE := funExpr.(*ast.FuncLit); isIIFE {
+		for _, arg := range call.Args {
+			idx.inspectGoExprForActions(arg, wctx)
+		}
+		idx.walkSyncFuncLit(fl, call, wctx)
+		return
+	}
 	dbAccesses := idx.extractGoCallDBAccesses(call, wctx, line)
 	if len(dbAccesses) == 0 {
 		if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
@@ -960,7 +1053,7 @@ func (idx *goRepoASTIndex) handleGoCallExpr(call *ast.CallExpr, wctx *goWalkCont
 
 	// 7. 识别 SQL / ORM / Redis 锁与配额读写动作（严禁用 ActiveTxGroup 强行兜底掩盖外层非事务 ctx 逃逸）
 	bgCtx := callUsesBackgroundCtx(call)
-	propCtx := !bgCtx && idx.callPropagatesFuncCtx(call, wctx)
+	propCtx := !bgCtx && !passesOuterOnly && idx.callPropagatesFuncCtx(call, wctx)
 	escapedOuter := wctx.ActiveTxGroup != "" && !bgCtx && !usesTx && !propCtx
 	if len(dbAccesses) > 0 {
 		for _, acc := range dbAccesses {
@@ -1017,7 +1110,7 @@ func (idx *goRepoASTIndex) handleGoCallExpr(call *ast.CallExpr, wctx *goWalkCont
 			UsesTxVar:       !bgCtx && usesTx,
 			PropagatesCtx:   propCtx,
 			ExplicitNewTx:   bgCtx,
-			EscapedOuterCtx: escapedOuter || idx.callPassesOuterNonTxCtx(call, wctx),
+			EscapedOuterCtx: escapedOuter,
 			TxGroupLocalID:  wctx.ActiveTxGroup,
 		})
 	}

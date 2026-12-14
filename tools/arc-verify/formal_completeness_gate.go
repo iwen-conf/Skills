@@ -22,6 +22,8 @@ var (
 	reTlaNamedDef      = regexp.MustCompile(`(?m)^\s*([A-Za-z_][A-Za-z0-9_]*)\s*==\s*(.+)$`)
 	rePrimeAssign      = regexp.MustCompile(`\b([A-Za-z_][A-Za-z0-9_]*)'\s*=\s*([^\r\n,}]+)`)
 	reGateIdentTok     = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*`)
+	reQntNextTopDecl   = regexp.MustCompile(`(?m)^\s*(?:val|pure|def|temporal|invariant|assume|const|var|type|import)\b`)
+	reTlaFooter        = regexp.MustCompile(`(?m)^={4,}`)
 )
 
 // closureCycleTermEntry 记录 .closure.yaml 中声明了 terminates_by 的单条环路终止流转
@@ -558,10 +560,20 @@ func buildFormalSpecCoverageView(specPath string, specRaw []byte) (*formalSpecCo
 			if i+1 < len(actionLocs) {
 				bodyEnd = actionLocs[i+1][0]
 			}
-			body := rawStr[loc[0]:bodyEnd]
-			view.ActionBodies = append(view.ActionBodies, strings.ToLower(stripFormalComments(body)))
+			rawBody := rawStr[loc[1]:bodyEnd]
+			if view.SpecKind == "quint" {
+				if m := reQntNextTopDecl.FindStringIndex(rawBody); m != nil {
+					rawBody = rawBody[:m[0]]
+				}
+			} else if m := reTlaFooter.FindStringIndex(rawBody); m != nil {
+				rawBody = rawBody[:m[0]]
+			}
+			cleanBody := stripFormalComments(rawBody)
+			if !strings.EqualFold(act, "init") && !isGenericLivenessName(act) && rePrimeAssign.MatchString(cleanBody) {
+				view.ActionBodies = append(view.ActionBodies, strings.ToLower(cleanBody))
+			}
 			if isAbortActionName(act) {
-				for _, pm := range rePrimeAssign.FindAllStringSubmatch(body, -1) {
+				for _, pm := range rePrimeAssign.FindAllStringSubmatch(cleanBody, -1) {
 					varName := strings.TrimSpace(pm[1])
 					rhs := strings.TrimSpace(strings.TrimRight(pm[2], ",;})"))
 					if rhs == "" || rhs == varName {

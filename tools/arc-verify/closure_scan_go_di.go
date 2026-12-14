@@ -439,6 +439,118 @@ func (idx *goRepoASTIndex) callPassesOuterNonTxCtx(call *ast.CallExpr, wctx *goW
 	return found
 }
 
+// isGoTxHandleTypeName 判断类型名是否属于事务句柄、数据库连接或仓储会话载体（排除领域实体与标量）
+// 请求体
+// typeExpr 规范类型名或原始类型表达式
+// 响应体
+// ok 属于事务/会话载体类型返回 true
+func isGoTxHandleTypeName(typeExpr string) bool {
+	// 1. 剥离包名与指针前缀后匹配事务/数据库/仓储载体后缀
+	base := strings.ToLower(strings.TrimSpace(baseTypeName(typeExpr)))
+	if base == "" {
+		return false
+	}
+	for _, suf := range []string{"tx", "db", "conn", "querier", "queries", "repo", "repository", "store", "dao", "session", "executor", "txmanager"} {
+		if base == suf || strings.HasSuffix(base, suf) {
+			return true
+		}
+	}
+	return false
+}
+
+// isGoTxCarrierCall 判断调用返回值是否属于可延续事务的句柄/链式仓储而非领域实体
+// 请求体
+// selName 调用方法短名
+// varType 推导出的左侧变量类型
+// call 调用表达式 AST 节点
+// wctx 遍历上下文指针
+// 响应体
+// ok 可延续事务载体返回 true
+func (idx *goRepoASTIndex) isGoTxCarrierCall(selName, varType string, call *ast.CallExpr, wctx *goWalkContext) bool {
+	// 1. 识别常见 ORM/仓储事务链式方法或明确的事务载体返回类型
+	switch selName {
+	case "WithTx", "Tx", "WithContext", "Session", "Debug", "Table", "Model", "Clauses", "Scopes", "Unscoped", "Preload", "Joins", "Select", "Where", "Omit":
+		return true
+	}
+	return isGoTxHandleTypeName(varType)
+}
+
+// callUsesNonCtxTxHandle 判断调用是否显式使用了非 context 类型的活跃事务句柄（如 *sql.Tx / *gorm.DB / txRepo）
+// 请求体
+// call 调用表达式 AST 节点
+// wctx 遍历上下文指针
+// 响应体
+// ok 使用了非 context 事务句柄返回 true
+func (idx *goRepoASTIndex) callUsesNonCtxTxHandle(call *ast.CallExpr, wctx *goWalkContext) bool {
+	// 1. 检查调用自身（不越过嵌套 FuncLit）是否引用了非 Context 类型的活跃事务变量
+	if wctx.ActiveTxVar == "" && len(wctx.ActiveTxVars) == 0 {
+		return false
+	}
+	isCtxVar := func(name string) bool {
+		if wctx.CtxParamVars[name] {
+			return true
+		}
+		vt := wctx.LocalVars[name]
+		return vt == "context.Context" || strings.HasSuffix(vt, ".Context")
+	}
+	found := false
+	ast.Inspect(call, func(n ast.Node) bool {
+		if found {
+			return false
+		}
+		if _, isFL := n.(*ast.FuncLit); isFL {
+			return false
+		}
+		if id, ok := n.(*ast.Ident); ok {
+			isActive := (wctx.ActiveTxVar != "" && id.Name == wctx.ActiveTxVar) || wctx.ActiveTxVars[id.Name]
+			if isActive && !isCtxVar(id.Name) {
+				found = true
+				return false
+			}
+		}
+		return true
+	})
+	return found
+}
+
+// inferGoCallResultTypes 按位置推导仓内函数或方法调用的全部规范返回类型列表（支持多返回值解构）
+// 请求体
+// call 调用表达式 AST 节点
+// wctx 遍历上下文指针
+// 响应体
+// types 与调用返回位置一一对应的规范类型切片
+func (idx *goRepoASTIndex) inferGoCallResultTypes(call *ast.CallExpr, wctx *goWalkContext) []string {
+	// 1. 定位被调函数或构造函数 AST 声明并展开其 Results 列表
+	var calleeFn *ast.FuncDecl
+	var calleeFi *goFileIndex
+	if resolvedKey, _, _, _, _ := idx.resolveGoCallTarget(call, wctx); resolvedKey != "" {
+		calleeFn = idx.Funcs[resolvedKey]
+		calleeFi = idx.FuncFiles[resolvedKey]
+	} else if ctorKey := idx.resolveCtorFuncKey(wctx.Fi, call); ctorKey != "" {
+		calleeFn = idx.Funcs[ctorKey]
+		calleeFi = idx.FuncFiles[ctorKey]
+	}
+	if calleeFn == nil || calleeFn.Type == nil || calleeFn.Type.Results == nil {
+		return nil
+	}
+	var out []string
+	for _, res := range calleeFn.Type.Results.List {
+		tStr := goExprTypeName(res.Type)
+		canon := tStr
+		if tStr != "" && tStr != "error" {
+			canon = idx.canonicalizeTypeExpr(calleeFi, tStr)
+		}
+		n := len(res.Names)
+		if n == 0 {
+			n = 1
+		}
+		for j := 0; j < n; j++ {
+			out = append(out, canon)
+		}
+	}
+	return out
+}
+
 // walkSyncFuncLit 在保留外层词法事务上下文的前提下遍历同步高阶回调闭包（如 retry.Do）
 // 请求体
 // fl 回调闭包字面量 AST 节点

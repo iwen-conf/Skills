@@ -321,3 +321,206 @@ required_endings: [END_PAID]
 		t.Fatalf("expected 2-hop cmdCompletion --world-scan --recursive-world FAIL (exit 1) due to unbound shipment_tracks.track_state, got %d", code)
 	}
 }
+
+// TestRound3DeepEntityVarNotTxHandleAndDeferLabeledMultiReturn 验证域实体不污染ActiveTxVars、纯helper不误报CROSS_TX、defer IIFE/LabeledStmt/多返回值均被扫穿
+func TestRound3DeepEntityVarNotTxHandleAndDeferLabeledMultiReturn(t *testing.T) {
+	repo := t.TempDir()
+	mustWrite := func(rel, content string) {
+		p := filepath.Join(repo, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	mustWrite("internal/domain/models/order.go", `package models
+
+type Order struct {
+	ID     int64
+	UserID int64
+	Amount int64
+}
+`)
+
+	mustWrite("internal/domain/repositories/contracts.go", `package repositories
+
+import (
+	"context"
+	"example.com/shop/internal/domain/models"
+)
+
+type TxManager interface {
+	WithTx(ctx context.Context, fn func(txCtx context.Context) error) error
+}
+
+type OrderRepo interface {
+	GetForUpdate(ctx context.Context, id int64) (*models.Order, error)
+}
+
+type WalletRepo interface {
+	DebitEscape(ctx context.Context, userID int64, amount int64) error
+}
+`)
+
+	mustWrite("internal/infrastructure/persistence/repos.go", `package persistence
+
+import (
+	"context"
+	"example.com/shop/internal/domain/models"
+)
+
+type DBStub struct{}
+
+func (d *DBStub) ExecContext(ctx context.Context, q string, args ...int64) (int64, error) {
+	return 1, nil
+}
+
+func (d *DBStub) QueryRowContext(ctx context.Context, q string, args ...int64) error {
+	return nil
+}
+
+type PGOrderRepo struct {
+	db *DBStub
+}
+
+func (r *PGOrderRepo) GetForUpdate(ctx context.Context, id int64) (*models.Order, error) {
+	_ = r.db.QueryRowContext(ctx, "SELECT id, user_id, amount FROM orders WHERE id = $1 FOR UPDATE", id)
+	return &models.Order{ID: id, UserID: 7, Amount: 100}, nil
+}
+
+type PGWalletRepo struct {
+	db *DBStub
+}
+
+func (r *PGWalletRepo) DebitEscape(ctx context.Context, userID int64, amount int64) error {
+	_, err := r.db.ExecContext(ctx, "UPDATE wallets SET available_cents = available_cents - $1 WHERE user_id = $2", amount, userID)
+	return err
+}
+
+type AuditHelper struct {
+	db *DBStub
+}
+
+func (a *AuditHelper) RecordDeferAudit(ctx context.Context, id int64) error {
+	_, err := a.db.ExecContext(ctx, "INSERT INTO defer_audit_logs (order_id) VALUES ($1)", id)
+	return err
+}
+
+func (a *AuditHelper) RecordAudit(ctx context.Context, id int64) error {
+	_, err := a.db.ExecContext(ctx, "INSERT INTO audit_logs (order_id) VALUES ($1)", id)
+	return err
+}
+
+type HelperFactory struct{}
+
+func (f *HelperFactory) TryBuildHelper() (bool, *AuditHelper, error) {
+	return true, &AuditHelper{}, nil
+}
+`)
+
+	mustWrite("internal/usecase/pay/service.go", `package pay
+
+import (
+	"context"
+	"fmt"
+	"example.com/shop/internal/domain/repositories"
+	"example.com/shop/internal/infrastructure/persistence"
+)
+
+type Service struct {
+	txManager  repositories.TxManager
+	orderRepo  repositories.OrderRepo
+	walletRepo repositories.WalletRepo
+	factory    *persistence.HelperFactory
+}
+
+func (s *Service) calcPureFee(amount int64) int64 {
+	return amount / 10
+}
+
+func (s *Service) PayDeep(ctx context.Context, id int64, done <-chan struct{}) error {
+	err := s.txManager.WithTx(ctx, func(txCtx context.Context) error {
+		order, err := s.orderRepo.GetForUpdate(txCtx, id)
+		if err != nil {
+			return err
+		}
+		fee := s.calcPureFee(order.Amount)
+		// Bug under test: outer non-tx ctx passed alongside tx-loaded entity order.UserID!
+		return fmt.Errorf("debit failed: %w", s.walletRepo.DebitEscape(ctx, order.UserID, fee))
+	})
+	if err != nil {
+		return err
+	}
+	_, builtHelper, err := s.factory.TryBuildHelper()
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = builtHelper.RecordDeferAudit(ctx, id)
+	}()
+consumeLoop:
+	for {
+		select {
+		case <-done:
+			_ = builtHelper.RecordAudit(ctx, id)
+			break consumeLoop
+		}
+	}
+	return nil
+}
+`)
+
+	manifest, err := scanAPIClosure(APIClosureScanOptions{
+		RepoRoot: repo,
+		Targets:  []string{"Service.PayDeep"},
+		Domain:   "round3_deep",
+	})
+	if err != nil {
+		t.Fatalf("scanAPIClosure: %v", err)
+	}
+	if len(manifest.Entries) != 1 {
+		t.Fatalf("expected 1 entry, got %d", len(manifest.Entries))
+	}
+
+	var walletNode, deferAuditNode, labeledAuditNode *BusinessClosureNode
+	for i := range manifest.Entries[0].OrderedChain {
+		n := &manifest.Entries[0].OrderedChain[i]
+		switch {
+		case strings.Contains(n.Symbol, "PGWalletRepo.DebitEscape"):
+			walletNode = n
+		case strings.Contains(n.Symbol, "AuditHelper.RecordDeferAudit"):
+			deferAuditNode = n
+		case strings.Contains(n.Symbol, "AuditHelper.RecordAudit"):
+			labeledAuditNode = n
+		}
+	}
+
+	if walletNode == nil {
+		t.Fatalf("expected PGWalletRepo.DebitEscape in chain, got %+v", manifest.Entries[0].OrderedChain)
+	}
+	if walletNode.TxScopeID != "" || walletNode.TxBoundaryKind != "CROSS_TX" {
+		t.Fatalf("expected DebitEscape(ctx, order.UserID) to escape TX-01 as CROSS_TX (order must NOT poison ActiveTxVars), got scope=%q kind=%q",
+			walletNode.TxScopeID, walletNode.TxBoundaryKind)
+	}
+
+	foundDebitSplit := false
+	for _, sp := range manifest.CrossTxSplits {
+		if sp.Kind == "CROSS_TX_CALL" && sp.FromTxScopeID == "TX-01" && strings.Contains(sp.ToTarget, "DebitEscape") {
+			foundDebitSplit = true
+		}
+		if strings.Contains(sp.ToTarget, "calcPureFee") {
+			t.Fatalf("pure side-effect-free helper calcPureFee must NOT emit a false CROSS_TX_CALL split: %+v", manifest.CrossTxSplits)
+		}
+	}
+	if !foundDebitSplit {
+		t.Fatalf("expected CROSS_TX_CALL split for DebitEscape(ctx, order.UserID), got splits=%+v", manifest.CrossTxSplits)
+	}
+	if deferAuditNode == nil {
+		t.Fatalf("expected defer func(){...}() IIFE to trace AuditHelper.RecordDeferAudit, chain=%+v", manifest.Entries[0].OrderedChain)
+	}
+	if labeledAuditNode == nil {
+		t.Fatalf("expected labeled loop + multi-return TryBuildHelper to trace AuditHelper.RecordAudit, chain=%+v", manifest.Entries[0].OrderedChain)
+	}
+}

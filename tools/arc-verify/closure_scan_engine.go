@@ -358,18 +358,27 @@ func scanAPIClosure(opts APIClosureScanOptions) (*APIClosureManifest, error) {
 					if childID != "" {
 						entryClosure.OrderedChain[idxPos].Children = appendUniqueStr(entryClosure.OrderedChain[idxPos].Children, childID)
 					}
-					if escapedTx && (act.ExplicitNewTx || act.EscapedOuterCtx || expandedSubtreeHasSideEffects(entryClosure.OrderedChain[beforeExpand:], graph.Funcs[act.CallTargetKey])) {
-						splitSeq++
-						manifest.CrossTxSplits = append(manifest.CrossTxSplits, CrossTxSplitPoint{
-							SplitID:          fmt.Sprintf("SPLIT-%02d", splitSeq),
-							Kind:             "CROSS_TX_CALL",
-							FromNodeID:       nodeID,
-							FromTxScopeID:    localTxID,
-							ToTarget:         act.CallExpr,
-							File:             act.File,
-							Line:             act.Line,
-							FormalObligation: "R20_CONCURRENCY_OR_R21_MID_CASCADE_CRASH",
-						})
+					if escapedTx {
+						hasSideEffects := expandedSubtreeHasSideEffects(entryClosure.OrderedChain[beforeExpand:], graph.Funcs[act.CallTargetKey])
+						if hasSideEffects {
+							splitSeq++
+							manifest.CrossTxSplits = append(manifest.CrossTxSplits, CrossTxSplitPoint{
+								SplitID:          fmt.Sprintf("SPLIT-%02d", splitSeq),
+								Kind:             "CROSS_TX_CALL",
+								FromNodeID:       nodeID,
+								FromTxScopeID:    localTxID,
+								ToTarget:         act.CallExpr,
+								File:             act.File,
+								Line:             act.Line,
+								FormalObligation: "R20_CONCURRENCY_OR_R21_MID_CASCADE_CRASH",
+							})
+						} else {
+							for ci := beforeExpand; ci < len(entryClosure.OrderedChain); ci++ {
+								if entryClosure.OrderedChain[ci].TxBoundaryKind == "CROSS_TX" {
+									entryClosure.OrderedChain[ci].TxBoundaryKind = "NONE"
+								}
+							}
+						}
 					}
 				}
 			}

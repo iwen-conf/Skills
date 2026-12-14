@@ -246,6 +246,9 @@ def build_model(spec, add):
                 "event": S(cb["event"]),
                 "actor": S(cb["actor"]),
                 "emits": [S(x) for x in as_list(cb.get("emits"))],
+                "post_commit_emits": [
+                    S(x) for x in as_list(cb.get("post_commit_emits"))
+                ],
                 "acq": [S(x) for x in as_list(cb.get("acquires"))],
                 "rel": [S(x) for x in as_list(cb.get("releases"))],
                 "effects": as_map(cb.get("effects")),
@@ -272,6 +275,14 @@ def build_model(spec, add):
                         "ERROR",
                         f"{name}.created_by",
                         f"emits 引用了未定义事件「{x}」",
+                    )
+            for x in c["post_commit_emits"]:
+                if x not in m.events:
+                    add(
+                        "R6",
+                        "ERROR",
+                        f"{name}.created_by",
+                        f"post_commit_emits 引用了未定义事件「{x}」",
                     )
             for x in c["acq"] + c["rel"]:
                 if x not in m.resources:
@@ -582,7 +593,7 @@ def static_checks(m, add):
                 prod[x].append(t.id)
         if e.created:
             cons[e.created["event"]].append(f"{e.name}.created_by")
-            for x in e.created["emits"]:
+            for x in e.created["emits"] + e.created.get("post_commit_emits", []):
                 prod[x].append(f"{e.name}.created_by")
     for sc_name, sc in getattr(m, "tx_scopes", {}).items():
         for x in sc.get("post_commit_emits", []):
@@ -671,7 +682,9 @@ def static_checks(m, add):
     while changed:
         changed = False
         for n in list(created):
-            for x in ents[n].created["emits"]:
+            for x in ents[n].created["emits"] + ents[n].created.get(
+                "post_commit_emits", []
+            ):
                 if x not in emitted0:
                     emitted0.add(x)
                     changed = True
@@ -681,18 +694,7 @@ def static_checks(m, add):
                 changed = True
 
     def _all_emits_of_trans(t):
-        out = list(t.emits) + list(t.post_commit_emits)
-        tx_scopes = getattr(m, "tx_scopes", {}) or {}
-        if t.tx_scope and t.tx_scope in tx_scopes:
-            for pev in tx_scopes[t.tx_scope].get("post_commit_emits", []):
-                if pev not in out:
-                    out.append(pev)
-        for sc in tx_scopes.values():
-            if t.id in (sc.get("atomic_transitions") or []):
-                for pev in sc.get("post_commit_emits", []):
-                    if pev not in out:
-                        out.append(pev)
-        return out
+        return all_emits_of_trans(m, t)
 
     covered = set()
     for sc in m.scen.values():
@@ -895,6 +897,9 @@ def static_checks(m, add):
             )
         if sc.get("post_commit_emits"):
             has_post_commit = True
+    for e in ents.values():
+        if e.created and e.created.get("post_commit_emits"):
+            has_post_commit = True
     for t in m.tid.values():
         if t.post_commit_emits:
             has_post_commit = True
@@ -908,18 +913,82 @@ def static_checks(m, add):
             "model_options",
             "已声明 post_commit_emits 跨事务提交后事件，必须开启 model_options.simulate_crash_mid_cascade 或 interleave_internal 以验证半途崩溃与交错安全",
         )
+    ent_list = list(m.ents)
+    res_list = list(m.resources)
+    var_list = list(getattr(m, "vars", {}))
+    var_set = set(var_list)
+    for e in ents.values():
+        if e.created:
+            for vn, raw_eff in (e.created.get("effects") or {}).items():
+                if (
+                    vn in var_set
+                    and closure_formal._format_var_effect_tla(
+                        vn, raw_eff, ent_list, res_list, var_list
+                    )
+                    is None
+                ):
+                    add(
+                        "R23",
+                        "ERROR",
+                        f"{e.name}.created_by.{vn}",
+                        f"创建动作对变量「{vn}」的效果表达式 {raw_eff!r} 无法编译为合法 TLA+/Quint 赋值",
+                    )
+        for t in e.trans:
+            for vn, raw_eff in (t.effects or {}).items():
+                if (
+                    vn in var_set
+                    and closure_formal._format_var_effect_tla(
+                        vn, raw_eff, ent_list, res_list, var_list
+                    )
+                    is None
+                ):
+                    add(
+                        "R23",
+                        "ERROR",
+                        f"{t.id}.{vn}",
+                        f"流转 {t.id} 对变量「{vn}」的效果表达式 {raw_eff!r} 无法编译为合法 TLA+/Quint 赋值",
+                    )
     atomic_bundles, _ = closure_formal._collect_atomic_tx_bundles(m)
     for bundle_name, b_trs in atomic_bundles:
         _, var_conflicts = closure_formal.compile_atomic_bundle_var_updates(
             b_trs,
             "tla",
-            list(m.ents),
-            list(m.resources),
-            list(getattr(m, "vars", {})),
+            ent_list,
+            res_list,
+            var_list,
         )
         for vn, err_msg in var_conflicts:
             add("R23", "ERROR", f"tx_scopes.{bundle_name}.{vn}", err_msg)
     return cons, prod
+
+
+def all_emits_of_trans(m, t):
+    """Return deduplicated emits + post_commit_emits + owning tx_scope post_commit_emits for a transition."""
+    out = list(t.emits)
+    for pev in t.post_commit_emits:
+        if pev not in out:
+            out.append(pev)
+    tx_scopes = getattr(m, "tx_scopes", {}) or {}
+    if t.tx_scope and t.tx_scope in tx_scopes:
+        for pev in tx_scopes[t.tx_scope].get("post_commit_emits", []):
+            if pev not in out:
+                out.append(pev)
+    for sc in tx_scopes.values():
+        if t.id in (sc.get("atomic_transitions") or []):
+            for pev in sc.get("post_commit_emits", []):
+                if pev not in out:
+                    out.append(pev)
+    return out
+
+
+def _is_api_closure_only_r23_target(target):
+    """Return True when an R23 waiver targets an --api-closure parity item rather than static tx_scopes/model_options."""
+    t = (target or "").strip()
+    if not t:
+        return False
+    if t == "model_options" or t.startswith("tx_scopes"):
+        return False
+    return True
 
 
 # ----------------------------------------------------------------- 模型检查
@@ -1154,7 +1223,14 @@ def model_check(m, add, max_states):
                 )
                 if v2 is None:
                     return []
-                return [(est[:i] + (e.initial,) + est[i + 1 :], b2, v2, c["emits"])]
+                return [
+                    (
+                        est[:i] + (e.initial,) + est[i + 1 :],
+                        b2,
+                        v2,
+                        list(c["emits"]) + list(c.get("post_commit_emits", [])),
+                    )
+                ]
             return [(est, bal, vtuple, [])]
         trs = e.by_se.get((cur, ev))
         if trs:
@@ -1174,7 +1250,7 @@ def model_check(m, add, max_states):
                         est[:i] + (t.to,) + est[i + 1 :],
                         b2,
                         v2,
-                        t.emits + t.post_commit_emits,
+                        all_emits_of_trans(m, t),
                     )
                 )
             return out
@@ -1528,9 +1604,16 @@ def run_checks(spec, max_states, api_closure_manifest=None):
                 used.add((S(w.get("rule")), S(w.get("target"))))
     for w in m.waivers:
         rule_name = S(w.get("rule"))
+        target_name = S(w.get("target"))
         if rule_name in CLOSURE_GATE_WAIVER_RULES:
             continue
-        k = (rule_name, S(w.get("target")))
+        if (
+            api_closure_manifest is None
+            and rule_name == "R23"
+            and _is_api_closure_only_r23_target(target_name)
+        ):
+            continue
+        k = (rule_name, target_name)
         if k not in used and (S(w.get("reason")) or "").strip():
             add(
                 "W",
@@ -1650,7 +1733,7 @@ def render_report(m, findings, stats, summ, passed, sha, path):
         for t in e.trans:
             L.append(
                 f"| {md_cell(t.id)} | {md_cell(t.frm)} | {md_cell(t.ev)}({md_cell(m.src.get(t.ev))}) "
-                f"| {md_cell(t.actor)} | {md_cell(t.to)} | {md_cell(t.kind)} | {md_cell('、'.join(t.emits))} |"
+                f"| {md_cell(t.actor)} | {md_cell(t.to)} | {md_cell(t.kind)} | {md_cell('、'.join(all_emits_of_trans(m, t)))} |"
             )
         L.append("")
     rp = []
