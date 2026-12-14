@@ -648,7 +648,7 @@ def required_checks(changed, summary, required):
         matches = [v for label, v in rows
                    if label == name or ("(" not in name and label.split("(", 1)[0] == name)]
         applicable = [v for v in matches if "no changed " not in v]
-        if not any(v == "PASS" for v in applicable) or any(v != "PASS" for v in applicable):
+        if not applicable or any(v.split("(", 1)[0] != "PASS" for v in applicable):
             print(name + ": required current-run evidence is missing or not PASS")
 
 
@@ -1195,6 +1195,169 @@ def js_bun_test(manifest):
     print(int(bool(re.match(r"^\s*bun\s+test(?:\s|$)", script))))
 
 
+def package_has_jsdom(manifest):
+    try:
+        with open(manifest, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        print(0)
+        return
+    deps = {}
+    for key in ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies"):
+        block = data.get(key)
+        if isinstance(block, dict):
+            deps.update(block)
+    print(int("jsdom" in deps))
+
+
+def _sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _receipt_files(payload):
+    raw = payload.get("files")
+    out = {}
+    if isinstance(raw, dict):
+        for path, spec in raw.items():
+            if isinstance(spec, str):
+                out[path] = spec.strip().lower()
+            elif isinstance(spec, dict):
+                digest = spec.get("sha256") or spec.get("sha") or spec.get("hash") or ""
+                out[path] = str(digest).strip().lower()
+    elif isinstance(raw, list):
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            path = item.get("path") or item.get("file") or ""
+            digest = item.get("sha256") or item.get("sha") or item.get("hash") or ""
+            if path:
+                out[path] = str(digest).strip().lower()
+    return out
+
+
+def remote_rust_receipt(receipt_path, root, crate, kind, changed_path):
+    result = {"verdict": "FAIL", "detail": "", "host": "", "digest": "", "tests_passed": 0}
+    try:
+        with open(receipt_path, encoding="utf-8") as fh:
+            payload = json.load(fh)
+    except (OSError, ValueError) as exc:
+        result["detail"] = "invalid remote rust receipt: %s" % exc
+        json.dump(result, sys.stdout)
+        return
+    if not isinstance(payload, dict):
+        result["detail"] = "remote rust receipt must be a JSON object"
+        json.dump(result, sys.stdout)
+        return
+    command = payload.get("command") or payload.get("cmd") or ""
+    if not isinstance(command, str) or not command.strip():
+        result["detail"] = "remote rust receipt missing command"
+        json.dump(result, sys.stdout)
+        return
+    if kind == "lint":
+        if "cargo check" not in command and "cargo clippy" not in command:
+            result["detail"] = "lint receipt command must contain cargo check or cargo clippy"
+            json.dump(result, sys.stdout)
+            return
+    elif "cargo test" not in command:
+        result["detail"] = "tests receipt command must contain cargo test"
+        json.dump(result, sys.stdout)
+        return
+    try:
+        exit_code = int(payload.get("exit_code"))
+    except (TypeError, ValueError):
+        result["detail"] = "remote rust receipt missing exit_code"
+        json.dump(result, sys.stdout)
+        return
+    if exit_code != 0:
+        result["detail"] = "remote rust receipt exit_code=%s" % exit_code
+        json.dump(result, sys.stdout)
+        return
+    raw_tests_passed = payload.get("tests_passed", 0 if kind == "lint" else None)
+    try:
+        tests_passed = int(raw_tests_passed)
+    except (TypeError, ValueError):
+        result["detail"] = "remote rust receipt missing tests_passed"
+        json.dump(result, sys.stdout)
+        return
+    if kind != "lint" and tests_passed <= 0:
+        result["detail"] = "remote rust receipt tests_passed=%s" % tests_passed
+        json.dump(result, sys.stdout)
+        return
+    if kind == "lint" and tests_passed < 0:
+        result["detail"] = "remote rust receipt tests_passed=%s" % tests_passed
+        json.dump(result, sys.stdout)
+        return
+    files = _receipt_files(payload)
+    if not files:
+        result["detail"] = "remote rust receipt missing files"
+        json.dump(result, sys.stdout)
+        return
+    changed = []
+    if os.path.isfile(changed_path):
+        with open(changed_path, "rb") as fh:
+            changed = [p.decode("utf-8", "replace") for p in fh.read().split(b"\0") if p]
+    crate_rel = "." if crate in ("", ".") else crate.replace("\\", "/").strip("/")
+    required = []
+    for path in changed:
+        norm = path.replace("\\", "/").lstrip("./")
+        base = os.path.basename(norm)
+        if norm.endswith(".rs") or base in ("Cargo.toml", "Cargo.lock"):
+            required.append(norm)
+    listed = {}
+    for path, digest in files.items():
+        if not isinstance(path, str) or not path or os.path.isabs(path):
+            result["detail"] = "remote rust receipt has unsafe path %r" % path
+            json.dump(result, sys.stdout)
+            return
+        norm = path.replace("\\", "/").lstrip("./")
+        if norm == ".." or norm.startswith("../"):
+            result["detail"] = "remote rust receipt path escapes repository: %s" % path
+            json.dump(result, sys.stdout)
+            return
+        if crate_rel != "." and not norm.startswith(crate_rel + "/") and os.path.isfile(os.path.join(root, crate_rel, norm)):
+            norm = crate_rel + "/" + norm
+        listed[norm] = digest
+    missing = [path for path in required if path not in listed]
+    if missing:
+        result["detail"] = "remote rust receipt missing changed files: %s" % ", ".join(missing)
+        json.dump(result, sys.stdout)
+        return
+    digest_h = hashlib.sha256()
+    for path, want in sorted(listed.items()):
+        full = os.path.join(root, path)
+        if not os.path.isfile(full):
+            result["detail"] = "remote rust receipt file missing from worktree: %s" % path
+            json.dump(result, sys.stdout)
+            return
+        got = _sha256_file(full)
+        if got != want:
+            result["detail"] = "remote rust receipt sha256 mismatch: %s" % path
+            json.dump(result, sys.stdout)
+            return
+        digest_h.update(path.encode("utf-8"))
+        digest_h.update(b":")
+        digest_h.update(got.encode("ascii"))
+        digest_h.update(b"\n")
+    host = payload.get("host") or payload.get("remote") or "remote"
+    detail_msg = (
+        "remote %s check/clippy ok digest=%s" % (host, digest_h.hexdigest()[:12])
+        if kind == "lint"
+        else "remote %s tests_passed=%s digest=%s" % (host, tests_passed, digest_h.hexdigest()[:12])
+    )
+    result.update({
+        "verdict": "PASS",
+        "detail": detail_msg,
+        "host": str(host),
+        "digest": digest_h.hexdigest()[:12],
+        "tests_passed": tests_passed,
+    })
+    json.dump(result, sys.stdout)
+
+
 def red_kind(text):
     if zero_tests_reported(text):
         return "none"
@@ -1470,6 +1633,7 @@ COMMANDS = {"snapshot": snapshot, "head": head, "contract": contract, "required-
             "worktree-residue": worktree_residue,
             "analyze": analyze, "pytests": pytests,
             "zero-tests": zero_tests, "js-bun-test": js_bun_test,
+            "package-has-jsdom": package_has_jsdom, "remote-rust-receipt": remote_rust_receipt,
             "redprep": redprep, "redrecord": redrecord, "redplan": redplan, "replay-kind": replay_kind}
 COMMANDS[sys.argv[1]](*sys.argv[2:])
 PY
@@ -1531,6 +1695,62 @@ empty_tree() { git hash-object -t tree /dev/null; }
 have() { command -v "$1" >/dev/null 2>&1; }
 
 rust_compiles_here() { [ "$(uname -s)" != Darwin ] && have cargo; }
+
+remote_rust_receipt_path() {
+  if [ -n "${ARC_REMOTE_RUST_RECEIPT:-}" ] && [ -f "$ARC_REMOTE_RUST_RECEIPT" ]; then
+    printf '%s\n' "$ARC_REMOTE_RUST_RECEIPT"
+    return 0
+  fi
+  if [ -n "${ARTDIR:-}" ] && [ -f "$ARTDIR/remote-rust-receipt.json" ]; then
+    printf '%s\n' "$ARTDIR/remote-rust-receipt.json"
+    return 0
+  fi
+  return 1
+}
+
+emit_remote_rust_receipt() {
+  local kind=$1 label=$2 missing=$3 receipt i
+  receipt=$(remote_rust_receipt_path) || {
+    emit "$label" NOT_RUN "$missing"
+    return 0
+  }
+  : >"$TMP/rust-changed"
+  i=0
+  while [ $i -lt ${#G_FILES[@]} ]; do
+    if [ "${G_ROOTS[$i]}" = "$r" ]; then
+      printf '%s\0' "${G_FILES[$i]}" >>"$TMP/rust-changed"
+    fi
+    i=$((i + 1))
+  done
+  py remote-rust-receipt "$receipt" "$ROOT" "$r" "$kind" "$TMP/rust-changed" >"$TMP/rust-receipt.json"
+  local verdict detail
+  verdict=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("verdict",""))' "$TMP/rust-receipt.json")
+  detail=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("detail",""))' "$TMP/rust-receipt.json")
+  if [ "$verdict" = PASS ]; then
+    emit "$label" PASS "$detail"
+  else
+    emit "$label" FAIL "${detail:-invalid remote rust receipt}"
+  fi
+}
+
+jsdom_node_env_args() {
+  JSDOM_ENV=()
+  if [ -n "${NODE_OPTIONS:-}" ]; then
+    return 0
+  fi
+  if [ ! -f "$ROOT/$r/package.json" ]; then
+    return 0
+  fi
+  if [ "$(py package-has-jsdom "$ROOT/$r/package.json")" != 1 ]; then
+    return 0
+  fi
+  if ! have node; then
+    return 0
+  fi
+  if node --help 2>&1 | grep -F -- '--no-experimental-webstorage' >/dev/null; then
+    JSDOM_ENV=(NODE_OPTIONS=--no-experimental-webstorage)
+  fi
+}
 
 run_tool() {
   local dir=$1
@@ -1933,7 +2153,7 @@ check_lint() {
     if [ ${#R_FILES[@]} -eq 0 ]; then
       emit "lint(rust$SFX)" NOT_RUN "no changed Rust files"
     elif ! rust_compiles_here; then
-      emit "lint(rust$SFX)" NOT_RUN "no Rust compilation on macOS; run cargo clippy on the remote build host and cite it"
+      emit_remote_rust_receipt lint "lint(rust$SFX)" "no Rust compilation on macOS; run cargo clippy on the remote build host and cite it"
     elif ! have cargo; then
       emit "lint(rust$SFX)" NOT_RUN "cargo not installed"
     elif ! cargo clippy --version >/dev/null 2>&1; then
@@ -1998,17 +2218,19 @@ check_tests() {
         emit "tests(js$SFX)" NOT_RUN "bun not installed for declared package test script"
       fi
     elif find_node_bin "$r" vp; then
+      jsdom_node_env_args
       if [ "$STRICT" -eq 1 ]; then
-        run_tool "$ROOT/$r" env CI=true "$NODE_BIN" test run
+        run_tool "$ROOT/$r" env ${JSDOM_ENV[@]+"${JSDOM_ENV[@]}"} CI=true "$NODE_BIN" test run
       else
-        run_tool "$ROOT/$r" env CI=true "$NODE_BIN" test related --run --passWithNoTests "${R_EXIST[@]}"
+        run_tool "$ROOT/$r" env ${JSDOM_ENV[@]+"${JSDOM_ENV[@]}"} CI=true "$NODE_BIN" test related --run --passWithNoTests "${R_EXIST[@]}"
       fi
       js_verdict "vp test"
     elif find_node_bin "$r" vitest; then
+      jsdom_node_env_args
       if [ "$STRICT" -eq 1 ]; then
-        run_tool "$ROOT/$r" env CI=true "$NODE_BIN" run
+        run_tool "$ROOT/$r" env ${JSDOM_ENV[@]+"${JSDOM_ENV[@]}"} CI=true "$NODE_BIN" run
       else
-        run_tool "$ROOT/$r" env CI=true "$NODE_BIN" related --run --passWithNoTests "${R_EXIST[@]}"
+        run_tool "$ROOT/$r" env ${JSDOM_ENV[@]+"${JSDOM_ENV[@]}"} CI=true "$NODE_BIN" related --run --passWithNoTests "${R_EXIST[@]}"
       fi
       js_verdict vitest
     elif find_node_bin "$r" jest; then
@@ -2019,11 +2241,21 @@ check_tests() {
       fi
       js_verdict jest
     elif [ "$STRICT" -eq 1 ] && grep -q '"test"[[:space:]]*:' "$ROOT/$r/package.json"; then
-      if have npm; then
-        run_tool "$ROOT/$r" env CI=true npm test
+      jsdom_node_env_args
+      if [ ${#JSDOM_ENV[@]} -eq 0 ] && [ -z "${NODE_OPTIONS:-}" ] && [ -f "$ROOT/$r/frontend/package.json" ] && [ "$(py package-has-jsdom "$ROOT/$r/frontend/package.json")" = 1 ] && have node && node --help 2>&1 | grep -F -- '--no-experimental-webstorage' >/dev/null; then
+        JSDOM_ENV=(NODE_OPTIONS=--no-experimental-webstorage)
+      fi
+      if have vp; then
+        run_tool "$ROOT/$r" env ${JSDOM_ENV[@]+"${JSDOM_ENV[@]}"} CI=true vp run test
+        tool_verdict "tests(js$SFX)" "vp run test"
+      elif have bun; then
+        run_tool "$ROOT/$r" env ${JSDOM_ENV[@]+"${JSDOM_ENV[@]}"} CI=true bun run test
+        tool_verdict "tests(js$SFX)" "bun run test"
+      elif have npm; then
+        run_tool "$ROOT/$r" env ${JSDOM_ENV[@]+"${JSDOM_ENV[@]}"} CI=true npm test
         tool_verdict "tests(js$SFX)" "npm test"
       else
-        emit "tests(js$SFX)" NOT_RUN "npm not installed for package test script"
+        emit "tests(js$SFX)" NOT_RUN "vp/bun/npm not installed for package test script"
       fi
     else
       emit "tests(js$SFX)" NOT_RUN "no local Vite+, vitest or jest"
@@ -2066,7 +2298,7 @@ check_tests() {
     if [ "$STRICT" -ne 1 ] && [ ${#R_FILES[@]} -eq 0 ]; then
       emit "tests(rust$SFX)" NOT_RUN "no changed Rust files"
     elif ! rust_compiles_here; then
-      emit "tests(rust$SFX)" NOT_RUN "no Rust compilation on macOS; run cargo test on the remote build host and cite it"
+      emit_remote_rust_receipt tests "tests(rust$SFX)" "no Rust compilation on macOS; run cargo test on the remote build host and cite it"
     elif ! have cargo; then
       emit "tests(rust$SFX)" NOT_RUN "cargo not installed"
     else

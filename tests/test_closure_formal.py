@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -1074,3 +1075,545 @@ leaf_nodes:
         CHECK_CLOSURE, "check", "--api-closure", str(manifest), str(typo_spec)
     )
     assert "[WARN] W R23:N99_nonexistent" in res_typo.stdout
+
+
+def test_round4_atomic_update_plus_insert_created_by_folding(tmp_path: Path) -> None:
+    """Prove UPDATE + INSERT (created_by of an immutable terminal ledger) folds atomically in tx_scopes without fake crash deadlocks."""
+    spec = tmp_path / "update_plus_insert.closure.yaml"
+    spec.write_text(
+        """meta:
+  name: update-plus-insert
+  version: 1
+model_options:
+  interleave_internal: true
+  simulate_crash_mid_cascade: true
+actors:
+  user: { kind: human }
+  system: { kind: system }
+events:
+  open_order: { source: actor }
+  pay_tx: { source: actor }
+  cancel_tx: { source: timer, after: "10m" }
+resources: {}
+tx_scopes:
+  TX_PAY:
+    manager: "repositories.TxManager"
+    atomic_transitions: [T_ORD_PAY, payment_ledger.created_by]
+    tables: [orders, payment_ledgers]
+    rollback_on: [ErrStateConflict]
+requirements:
+  REQ-PAY-LEDGER: "atomic update orders + insert immutable payment_ledger"
+entities:
+  order:
+    states: [pending, paid, cancelled]
+    initial: pending
+    terminal: [paid, cancelled]
+    created_by: { event: open_order, actor: user }
+    transitions:
+      - { id: T_ORD_PAY, from: pending, event: pay_tx, actor: user, to: paid, kind: normal, tx_scope: TX_PAY, feedback: "paid" }
+      - { id: T_ORD_CANCEL, from: pending, event: cancel_tx, actor: system, to: cancelled, kind: exception }
+    ignores:
+      - { event: open_order, states: ["@others"], reason: "idem" }
+      - { event: pay_tx, states: ["@terminal"], reason: "term" }
+      - { event: cancel_tx, states: ["@terminal"], reason: "term" }
+    race_policy:
+      pending: "CAS status"
+    fields:
+      status: { writers: [T_ORD_PAY, T_ORD_CANCEL], readers: ["@query"] }
+  payment_ledger:
+    states: [recorded]
+    initial: recorded
+    terminal: [recorded]
+    created_by: { event: pay_tx, actor: user, tx_scope: TX_PAY }
+    transitions: []
+    ignores:
+      - { event: open_order, states: ["@others"], reason: "other" }
+      - { event: pay_tx, states: ["@terminal"], reason: "idem" }
+      - { event: cancel_tx, states: ["@others"], reason: "other" }
+    fields:
+      entry: { writers: [payment_ledger.created_by], readers: ["@query"] }
+scenarios:
+  S1: { type: normal, entity: order, req: [REQ-PAY-LEDGER], steps: [T_ORD_PAY, payment_ledger.created_by] }
+  S2: { type: exception, entity: order, req: [REQ-PAY-LEDGER], steps: [T_ORD_CANCEL] }
+invariants:
+  - id: INV-LEDGER-ATOMIC
+    desc: "订单进入 paid 时必然已同步插入 payment_ledger，不允许半途缺失"
+    when: { order: [paid] }
+    then: { payment_ledger: [recorded] }
+  - id: INV-LEDGER-EXPR
+    desc: "表达式版校验 order paid 与 payment_ledger recorded 原子一致"
+    expr: "order != 'paid' or payment_ledger == 'recorded'"
+waivers: []
+""",
+        encoding="utf-8",
+    )
+
+    res = run_py(CHECK_CLOSURE, "check", "--json", str(spec))
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert "ERROR=0 WARN=0" in res.stdout
+
+    tla_text = run_py(CHECK_CLOSURE, "export-tla", str(spec)).stdout
+    assert "Tx_TxPayPayTx ==" in tla_text
+    assert 'st_payment_ledger = "NONE"' in tla_text
+    assert 'st_payment_ledger\' = "recorded"' in tla_text
+    assert "Create_PaymentLedger ==" not in tla_text
+
+    qnt_text = run_py(CHECK_CLOSURE, "export-quint", str(spec)).stdout
+    assert "action tx_tx_pay_pay_tx = all {" in qnt_text
+    assert 'st_payment_ledger == "NONE"' in qnt_text
+    assert 'st_payment_ledger\' = "recorded"' in qnt_text
+    assert "action create_payment_ledger" not in qnt_text
+
+
+def test_round4_export_tla_cfg_and_quint_invariants_bounds_liveness_and_story_bindings(
+    tmp_path: Path,
+) -> None:
+    """Prove export-tla/.cfg and export-quint compile user invariants, var min/max bounds, liveness, and export-story honors code_bindings."""
+    spec = tmp_path / "full_export.closure.yaml"
+    spec.write_text(
+        """meta:
+  name: full-export
+  version: 1
+variables:
+  avail: { init: 100, min: 0, max: 100 }
+  frozen: { init: 0, min: 0, max: 100 }
+actors:
+  user: { kind: human }
+  system: { kind: system }
+events:
+  open_order: { source: actor }
+  open_wallet: { source: actor }
+  pay_tx: { source: actor }
+  cancel_tx: { source: timer, after: "5m" }
+resources: {}
+code_bindings:
+  entities:
+    order: { table: orders, status_column: status, amount_columns: [total_cents] }
+    wallet: { table: wallets, status_column: status, amount_columns: [available_cents] }
+tx_scopes:
+  TX_PAY:
+    manager: "TxManager"
+    atomic_transitions: [T_ORD_PAY, T_WAL_PAY]
+    tables: [orders, wallets]
+  TX_CANCEL:
+    manager: "TxManager"
+    atomic_transitions: [T_ORD_CANCEL, T_WAL_CANCEL]
+    tables: [orders, wallets]
+requirements:
+  REQ-1: "conservation and liveness export"
+entities:
+  order:
+    states: [pending, paid, cancelled]
+    initial: pending
+    terminal: [paid, cancelled]
+    created_by: { event: open_order, actor: user }
+    transitions:
+      - { id: T_ORD_PAY, from: pending, event: pay_tx, actor: user, to: paid, kind: normal, guard: "avail >= 50", effects: { avail: "-50", frozen: "+50" }, feedback: "paid" }
+      - { id: T_ORD_CANCEL, from: pending, event: cancel_tx, actor: system, to: cancelled, kind: exception }
+    ignores:
+      - { event: open_order, states: ["@others"], reason: "idem" }
+      - { event: open_wallet, states: ["@others"], reason: "other" }
+      - { event: pay_tx, states: ["@terminal"], reason: "term" }
+      - { event: cancel_tx, states: ["@terminal"], reason: "term" }
+    race_policy:
+      pending: "CAS"
+    fields:
+      status: { writers: [T_ORD_PAY, T_ORD_CANCEL], readers: ["@query"] }
+  wallet:
+    states: [ready, debited, released]
+    initial: ready
+    terminal: [debited, released]
+    created_by: { event: open_wallet, actor: user }
+    transitions:
+      - { id: T_WAL_PAY, from: ready, event: pay_tx, actor: user, to: debited, kind: normal, feedback: "debited" }
+      - { id: T_WAL_CANCEL, from: ready, event: cancel_tx, actor: system, to: released, kind: exception }
+    ignores:
+      - { event: open_order, states: ["@others"], reason: "other" }
+      - { event: open_wallet, states: ["@others"], reason: "idem" }
+      - { event: pay_tx, states: ["@terminal"], reason: "term" }
+      - { event: cancel_tx, states: ["@terminal"], reason: "term" }
+    race_policy:
+      ready: "CAS"
+    fields:
+      status: { writers: [T_WAL_PAY, T_WAL_CANCEL], readers: ["@query"] }
+scenarios:
+  S1: { type: normal, entity: order, req: [REQ-1], steps: [T_ORD_PAY, T_WAL_PAY] }
+  S2: { type: exception, entity: order, req: [REQ-1], steps: [T_ORD_CANCEL, T_WAL_CANCEL] }
+invariants:
+  - id: INV-CONSERVE
+    desc: "总资金守恒"
+    expr: "avail + frozen == 100"
+  - id: INV-PAIR
+    desc: "订单已付则钱包必已扣款"
+    when: { order: [paid] }
+    then: { wallet: [debited] }
+liveness:
+  - id: LIVE-SETTLE
+    desc: "pending 订单最终进入 paid 或 cancelled"
+    when: { order: [pending] }
+    leads_to: { order: [paid, cancelled] }
+waivers: []
+""",
+        encoding="utf-8",
+    )
+
+    tla_out = tmp_path / "pay.tla"
+    cfg_out = tmp_path / "pay.cfg"
+    res_tla = run_py(CHECK_CLOSURE, "export-tla", "--out", str(tla_out), str(spec))
+    assert res_tla.returncode == 0, res_tla.stdout + res_tla.stderr
+    assert cfg_out.is_file(), "export-tla --out must also write companion .cfg"
+    tla_text = tla_out.read_text(encoding="utf-8")
+    cfg_text = cfg_out.read_text(encoding="utf-8")
+    assert "VarBoundsInv ==" in tla_text
+    assert "Inv_InvConserve ==" in tla_text
+    assert "(avail + frozen) = 100" in tla_text
+    assert "Inv_InvPair ==" in tla_text
+    assert (
+        "SafetyInv == ResourceConservation /\\ VarBoundsInv /\\ Inv_InvConserve /\\ Inv_InvPair"
+        in tla_text
+    )
+    assert "Live_LiveSettle ==" in tla_text
+    assert "INVARIANT SafetyInv" in cfg_text
+    assert "PROPERTY EventuallyComplete" in cfg_text
+    assert "PROPERTY Live_LiveSettle" in cfg_text
+
+    qnt_out = tmp_path / "pay.qnt"
+    res_qnt = run_py(CHECK_CLOSURE, "export-quint", "--out", str(qnt_out), str(spec))
+    assert res_qnt.returncode == 0, res_qnt.stdout + res_qnt.stderr
+    qnt_text = qnt_out.read_text(encoding="utf-8")
+    assert "val varBoundsInv =" in qnt_text
+    assert "val inv_inv_conserve =" in qnt_text
+    assert "(avail + frozen) == 100" in qnt_text
+    assert "val inv_inv_pair =" in qnt_text
+    assert "val safetyInv =" in qnt_text
+    assert "varBoundsInv" in qnt_text.split("val safetyInv =")[1].splitlines()[0]
+    assert "inv_inv_conserve" in qnt_text.split("val safetyInv =")[1].splitlines()[0]
+    assert "temporal live_live_settle =" in qnt_text
+    assert "implies eventually(" in qnt_text
+    if shutil.which("quint"):
+        tc = subprocess.run(
+            ["quint", "typecheck", str(qnt_out)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            check=False,
+        )
+        assert tc.returncode == 0, tc.stdout + tc.stderr
+
+    story_text = run_py(CHECK_CLOSURE, "export-story", str(spec)).stdout
+    assert "orders_status: orders.status" in story_text
+    assert "orders_total_cents: orders.total_cents" in story_text
+    assert "wallets_available_cents: wallets.available_cents" in story_text
+    assert "focal_entity: orders.id" in story_text
+
+
+def test_python_api_closure_full_g1_to_g6_parity(tmp_path: Path) -> None:
+    """Prove check_closure.py --api-closure matches Go gate-closure across G1-G6 obligations and waivers."""
+    manifest_data = {
+        "schema_version": 1,
+        "domain": "orders",
+        "entries": [
+            {
+                "entry_id": "POST_orders_pay",
+                "ordered_chain": [
+                    {
+                        "node_id": "N01_pay_svc",
+                        "symbol": "OrderService.Pay",
+                        "file": "svc/order.go",
+                        "line": 20,
+                        "tx_scope_id": "TX-01",
+                        "db_accesses": [
+                            {
+                                "operation": "CAS_UPDATE",
+                                "table": "orders",
+                                "cas_expected_from": ["IN ('pending', 'cooling')"],
+                                "transition_to": "paid",
+                                "file": "repo/order.go",
+                                "line": 31,
+                            },
+                            {
+                                "operation": "CREATE",
+                                "table": "payment_ledgers",
+                                "file": "repo/ledger.go",
+                                "line": 14,
+                            },
+                        ],
+                    },
+                    {
+                        "node_id": "N02_retry_consumer",
+                        "symbol": "RetryConsumer.HandleRetry",
+                        "file": "consumer/retry.go",
+                        "line": 18,
+                        "tx_scope_id": "",
+                        "db_accesses": [
+                            {
+                                "operation": "UPDATE",
+                                "table": "shipments",
+                                "file": "consumer/retry.go",
+                                "line": 24,
+                            }
+                        ],
+                        "rollback_branches": ["ErrRetryConflict"],
+                        "emitted_events": ["OrderRetry"],
+                    },
+                ],
+            }
+        ],
+        "tx_scopes": [
+            {
+                "scope_id": "TX-01",
+                "touched_tables": ["orders", "payment_ledgers"],
+                "rollback_branches": ["err_from_mark_paid"],
+            }
+        ],
+        "leaf_nodes": [
+            {
+                "node_id": "N03_event_only_leaf",
+                "symbol": "EventBus.PublishAudit",
+                "file": "bus/pub.go",
+                "line": 12,
+                "mutating": True,
+                "state_effects": [],
+                "emitted_events": ["UnmodeledAuditEvent"],
+            }
+        ],
+        "cross_tx_splits": [
+            {
+                "split_id": "SPLIT-01",
+                "kind": "POST_COMMIT_EVENT",
+                "from_node_id": "N01_pay_svc",
+                "from_tx_scope_id": "TX-01",
+                "to_target": "UnmappedWebhookEvent",
+            }
+        ],
+        "cycle_edges": [
+            {
+                "cycle_id": "CYCLE-01",
+                "from_node_id": "N02_retry_consumer",
+                "to_node_id": "N02_retry_consumer",
+                "to_symbol": "RetryConsumer.HandleRetry",
+                "scc_members": ["RetryConsumer.HandleRetry"],
+            }
+        ],
+        "unresolved_edges": [],
+    }
+    manifest_path = tmp_path / "parity.api-closure.json"
+    manifest_path.write_text(json.dumps(manifest_data), encoding="utf-8")
+
+    # 1. Spec with deliberate gaps across G1 (event-only leaf), G2 (missing cooling->paid CAS),
+    #    G3 (TX-01 missing rollback_on/exception on payment_ledger + non-tx shipment missing exception/race_policy),
+    #    G4 (unmapped split target + unaggregated multi-entity TX-01), and G5 (missing cycle termination).
+    gap_spec = tmp_path / "parity_gaps.closure.yaml"
+    gap_spec.write_text(
+        """meta: { name: parity-gaps, version: 1 }
+model_options:
+  interleave_internal: true
+  simulate_crash_mid_cascade: true
+actors:
+  user: { kind: human }
+  system: { kind: system }
+events:
+  open_order: { source: actor }
+  pay_order: { source: actor }
+  cancel_order: { source: timer, after: "5m" }
+  open_shipment: { source: actor }
+  ship_order: { source: actor }
+resources: {}
+code_bindings:
+  entities:
+    order: { table: orders, status_column: status }
+    payment_ledger: { table: payment_ledgers, status_column: status }
+    shipment: { table: shipments, status_column: status }
+requirements:
+  REQ-1: "parity checks"
+entities:
+  order:
+    states: [pending, cooling, paid, cancelled]
+    initial: pending
+    terminal: [paid, cancelled]
+    created_by: { event: open_order, actor: user }
+    transitions:
+      - { id: T_PAY, from: pending, event: pay_order, actor: user, to: paid, kind: normal, feedback: "paid" }
+      - { id: T_CANCEL, from: pending, event: cancel_order, actor: system, to: cancelled, kind: exception }
+      - { id: T_COOL_CANCEL, from: cooling, event: cancel_order, actor: system, to: cancelled, kind: exception }
+    ignores:
+      - { event: open_order, states: ["@others"], reason: "idem" }
+      - { event: open_shipment, states: ["@others"], reason: "other" }
+      - { event: pay_order, states: [cooling, "@terminal"], reason: "skip" }
+      - { event: cancel_order, states: ["@terminal"], reason: "term" }
+      - { event: ship_order, states: ["@others"], reason: "other" }
+    race_policy: { pending: "CAS" }
+    fields:
+      status: { writers: [T_PAY, T_CANCEL, T_COOL_CANCEL], readers: ["@query"] }
+  payment_ledger:
+    states: [recorded]
+    initial: recorded
+    terminal: [recorded]
+    created_by: { event: pay_order, actor: user }
+    transitions: []
+    ignores:
+      - { event: open_order, states: ["@others"], reason: "other" }
+      - { event: open_shipment, states: ["@others"], reason: "other" }
+      - { event: pay_order, states: ["@terminal"], reason: "idem" }
+      - { event: cancel_order, states: ["@others"], reason: "other" }
+      - { event: ship_order, states: ["@others"], reason: "other" }
+    fields:
+      entry: { writers: [payment_ledger.created_by], readers: ["@query"] }
+  shipment:
+    states: [queued, shipped]
+    initial: queued
+    terminal: [shipped]
+    created_by: { event: open_shipment, actor: user }
+    transitions:
+      - { id: T_SHIP, from: queued, event: ship_order, actor: user, to: shipped, kind: normal, feedback: "shipped" }
+    ignores:
+      - { event: open_order, states: ["@others"], reason: "other" }
+      - { event: open_shipment, states: ["@others"], reason: "idem" }
+      - { event: pay_order, states: ["@others"], reason: "other" }
+      - { event: cancel_order, states: ["@others"], reason: "other" }
+      - { event: ship_order, states: ["@terminal"], reason: "term" }
+    fields:
+      status: { writers: [T_SHIP], readers: ["@query"] }
+scenarios:
+  S1: { type: normal, entity: order, req: [REQ-1], steps: [T_PAY, T_SHIP] }
+  S2: { type: exception, entity: order, req: [REQ-1], steps: [T_CANCEL] }
+invariants: []
+waivers: []
+""",
+        encoding="utf-8",
+    )
+    res_gaps = run_py(
+        CHECK_CLOSURE,
+        "check",
+        "--json",
+        "--api-closure",
+        str(manifest_path),
+        str(gap_spec),
+    )
+    assert res_gaps.returncode == 1
+    out = res_gaps.stdout
+    assert "N03_event_only_leaf" in out, out
+    assert "cooling" in out and "paid" in out, out
+    assert "TX-01" in out, out
+    assert "RetryConsumer.HandleRetry" in out, out
+    assert "SPLIT-01" in out, out
+    assert "CYCLE-01" in out, out
+
+    # 2. Spec covering all G1-G6 obligations (plus valid R23 waiver on event-only leaf) MUST pass cleanly.
+    fixed_spec = tmp_path / "parity_fixed.closure.yaml"
+    fixed_spec.write_text(
+        """meta: { name: parity-fixed, version: 1 }
+model_options:
+  interleave_internal: true
+  simulate_crash_mid_cascade: true
+actors:
+  user: { kind: human }
+  system: { kind: system }
+events:
+  open_order: { source: actor }
+  cool_order: { source: actor }
+  pay_order: { source: actor }
+  cancel_order: { source: timer, after: "5m" }
+  open_shipment: { source: actor }
+  UnmappedWebhookEvent: { source: internal, sinks: ["@audit"] }
+  ship_order: { source: actor }
+  ship_cancel: { source: timer, after: "10m" }
+resources: {}
+code_bindings:
+  entities:
+    order: { table: orders, status_column: status }
+    payment_ledger: { table: payment_ledgers, status_column: status }
+    shipment: { table: shipments, status_column: status }
+  cycle_terminations:
+    CYCLE-01: T_SHIP
+tx_scopes:
+  TX_PAY:
+    manager: "TxManager"
+    atomic_transitions: [T_PAY, payment_ledger.created_by]
+    tables: [orders, payment_ledgers]
+    rollback_on: [err_from_mark_paid]
+    post_commit_emits: [UnmappedWebhookEvent]
+requirements:
+  REQ-1: "all parity checks satisfied"
+entities:
+  order:
+    states: [pending, cooling, paid, cancelled]
+    initial: pending
+    terminal: [paid, cancelled]
+    created_by: { event: open_order, actor: user }
+    transitions:
+      - { id: T_COOL, from: pending, event: cool_order, actor: user, to: cooling, kind: normal, feedback: "cooling" }
+      - { id: T_PAY, from: pending, event: pay_order, actor: user, to: paid, kind: normal, tx_scope: TX_PAY, feedback: "paid" }
+      - { id: T_COOL_PAY, from: cooling, event: pay_order, actor: user, to: paid, kind: normal, feedback: "paid" }
+      - { id: T_CANCEL, from: pending, event: cancel_order, actor: system, to: cancelled, kind: exception }
+      - { id: T_COOL_CANCEL, from: cooling, event: cancel_order, actor: system, to: cancelled, kind: exception }
+    ignores:
+      - { event: open_order, states: ["@others"], reason: "idem" }
+      - { event: cool_order, states: [cooling, "@terminal"], reason: "idem" }
+      - { event: open_shipment, states: ["@others"], reason: "other" }
+      - { event: pay_order, states: ["@terminal"], reason: "term" }
+      - { event: cancel_order, states: ["@terminal"], reason: "term" }
+      - { event: ship_order, states: ["@others"], reason: "other" }
+      - { event: ship_cancel, states: ["@others"], reason: "other" }
+      - { event: UnmappedWebhookEvent, states: ["@others"], reason: "sink" }
+    race_policy: { pending: "CAS", cooling: "CAS" }
+    fields:
+      status: { writers: [T_COOL, T_PAY, T_COOL_PAY, T_CANCEL, T_COOL_CANCEL], readers: ["@query"] }
+  payment_ledger:
+    states: [recorded]
+    initial: recorded
+    terminal: [recorded]
+    created_by: { event: pay_order, actor: user, tx_scope: TX_PAY }
+    transitions: []
+    ignores:
+      - { event: open_order, states: ["@others"], reason: "other" }
+      - { event: cool_order, states: ["@others"], reason: "other" }
+      - { event: open_shipment, states: ["@others"], reason: "other" }
+      - { event: pay_order, states: ["@terminal"], reason: "idem" }
+      - { event: cancel_order, states: ["@others"], reason: "other" }
+      - { event: ship_order, states: ["@others"], reason: "other" }
+      - { event: ship_cancel, states: ["@others"], reason: "other" }
+      - { event: UnmappedWebhookEvent, states: ["@others"], reason: "sink" }
+    fields:
+      entry: { writers: [payment_ledger.created_by], readers: ["@query"] }
+  shipment:
+    states: [queued, shipped, cancelled]
+    initial: queued
+    terminal: [shipped, cancelled]
+    created_by: { event: open_shipment, actor: user }
+    transitions:
+      - { id: T_SHIP, from: queued, event: ship_order, actor: user, to: shipped, kind: normal, terminates_by: "max_retries <= 3", feedback: "shipped" }
+      - { id: T_SHIP_CANCEL, from: queued, event: ship_cancel, actor: system, to: cancelled, kind: exception }
+    ignores:
+      - { event: open_order, states: ["@others"], reason: "other" }
+      - { event: cool_order, states: ["@others"], reason: "other" }
+      - { event: open_shipment, states: ["@others"], reason: "idem" }
+      - { event: pay_order, states: ["@others"], reason: "other" }
+      - { event: cancel_order, states: ["@others"], reason: "other" }
+      - { event: ship_order, states: ["@terminal"], reason: "term" }
+      - { event: ship_cancel, states: ["@terminal"], reason: "term" }
+      - { event: UnmappedWebhookEvent, states: ["@others"], reason: "sink" }
+    race_policy: { queued: "CAS" }
+    fields:
+      status: { writers: [T_SHIP, T_SHIP_CANCEL], readers: ["@query"] }
+scenarios:
+  S1: { type: normal, entity: order, req: [REQ-1], steps: [T_PAY, payment_ledger.created_by, T_SHIP] }
+  S2: { type: normal, entity: order, req: [REQ-1], steps: [T_COOL, T_COOL_PAY] }
+  S3: { type: exception, entity: order, req: [REQ-1], steps: [T_CANCEL, T_SHIP_CANCEL] }
+  S4: { type: exception, entity: order, req: [REQ-1], steps: [T_COOL, T_COOL_CANCEL] }
+invariants: []
+waivers:
+  - { rule: R23, target: N03_event_only_leaf, reason: "旁路审计埋点不影响核心订单状态机" }
+""",
+        encoding="utf-8",
+    )
+    res_ok = run_py(
+        CHECK_CLOSURE,
+        "check",
+        "--json",
+        "--api-closure",
+        str(manifest_path),
+        str(fixed_spec),
+    )
+    assert res_ok.returncode == 0, res_ok.stdout + res_ok.stderr
+    assert "ERROR=0 WARN=0" in res_ok.stdout

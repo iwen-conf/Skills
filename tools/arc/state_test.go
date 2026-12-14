@@ -1,7 +1,11 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"database/sql"
+	"encoding/json"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -709,5 +713,94 @@ func TestCollectChangesAndReconcileHandleFileRevertWithoutWedge(t *testing.T) {
 	}
 	if err := recordedFilesCurrent(root); err != nil {
 		t.Fatalf("recordedFilesCurrent wedged after revert in reconcileGit: %v", err)
+	}
+}
+
+// TestFlushIndexOutbox_DeletedParentDirectoryPreservesLedger 验证已删父目录仍可刷新索引且不抹除账本事件。
+func TestFlushIndexOutbox_DeletedParentDirectoryPreservesLedger(t *testing.T) {
+	root, db := testArcState(t)
+	initClosureRepo(t, root)
+	rel := filepath.Join("sub", "dir", "main.rs")
+	full := filepath.Join(root, rel)
+	if err := os.MkdirAll(filepath.Dir(full), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(full, []byte("fn main() {}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", root}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	git("add", rel)
+	git("commit", "-qm", "record rust file")
+	if err := executeFile(db, root, rel, ""); err != nil {
+		t.Fatal(err)
+	}
+	var beforeEvents int
+	if err := db.QueryRow("SELECT count(*) FROM arc_events").Scan(&beforeEvents); err != nil {
+		t.Fatal(err)
+	}
+	if beforeEvents == 0 {
+		t.Fatal("expected ledger events after recording the file")
+	}
+	if err := os.RemoveAll(filepath.Join(root, "sub")); err != nil {
+		t.Fatal(err)
+	}
+	_, _, op, err := observedFile(root, rel)
+	if err != nil {
+		t.Fatalf("observedFile after parent delete: %v", err)
+	}
+	if op != "deleted" {
+		t.Fatalf("observedFile op=%q, want deleted", op)
+	}
+	if err := reconcileGit(db, root, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := os.Stdout
+	os.Stdout = w
+	flushErr := flushIndexOutboxWith(root, func(context.Context, string) error { return nil })
+	_ = w.Close()
+	os.Stdout = old
+	out, _ := io.ReadAll(r)
+	_ = r.Close()
+	if flushErr != nil {
+		t.Fatalf("flushIndexOutboxWith: %v\n%s", flushErr, out)
+	}
+	var resp indexFlushResponse
+	if err := json.Unmarshal(bytes.TrimSpace(out), &resp); err != nil {
+		t.Fatalf("flush JSON: %v (%s)", err, out)
+	}
+	if resp.Index != "healthy" {
+		t.Fatalf("index=%q, want healthy", resp.Index)
+	}
+	db2, err := openActiveArcDB(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db2.Close()
+	var afterEvents int
+	if err := db2.QueryRow("SELECT count(*) FROM arc_events").Scan(&afterEvents); err != nil {
+		t.Fatal(err)
+	}
+	if afterEvents < beforeEvents {
+		t.Fatalf("ledger events erased: before=%d after=%d", beforeEvents, afterEvents)
+	}
+	var fileEvents int
+	if err := db2.QueryRow("SELECT count(*) FROM arc_events WHERE aggregate='file' AND aggregate_id=?", filepath.ToSlash(rel)).Scan(&fileEvents); err != nil {
+		t.Fatal(err)
+	}
+	if fileEvents == 0 {
+		t.Fatal("file observation events were not preserved")
 	}
 }

@@ -266,6 +266,44 @@ func evaluateClosureCompletenessGate(opts ClosureGateOptions) (*ClosureCompleten
 			Remediation:    "在形式化规格中为该业务补齐 kind: exception 异常流转、race_policy 或 tx_scopes.rollback_on",
 		})
 	}
+	for _, entry := range manifest.Entries {
+		nodeByID := map[string]BusinessClosureNode{}
+		for _, node := range entry.OrderedChain {
+			nodeByID[node.NodeID] = node
+		}
+		for _, node := range entry.OrderedChain {
+			if node.TxScopeID != "" || len(node.RollbackBranches) == 0 {
+				continue
+			}
+			mutTables := collectNonTxNodeMutatingTables(node, nodeByID)
+			if len(mutTables) == 0 {
+				continue
+			}
+			dedupKey := "nontx:" + node.Symbol + "@" + node.File
+			if seenRollback[dedupKey] {
+				continue
+			}
+			seenRollback[dedupKey] = true
+			rep.TotalObligations++
+			if isWaived(node.NodeID, "rollback:"+node.NodeID) || isWaived(node.Symbol, "rollback:"+node.Symbol) {
+				rep.WaivedObligations++
+				continue
+			}
+			if view.coversNonTxNodeRollback(node, mutTables) {
+				rep.CoveredObligations++
+				continue
+			}
+			addGap(ClosureCompletenessGap{
+				Category:       "UNCOVERED_ROLLBACK_BRANCH",
+				Classification: "SPECIFICATION_GAP",
+				Target:         fmt.Sprintf("%s rollback=[%s]", node.Symbol, strings.Join(node.RollbackBranches, ",")),
+				File:           node.File,
+				Line:           node.Line,
+				Detail:         fmt.Sprintf("非 TxManager 变更节点 %s（表 %v）存在异常/冲突回滚出口 %v，但形式化规格缺少对应异常流转或竞态裁决声明", node.Symbol, mutTables, node.RollbackBranches),
+				Remediation:    "在对应实体补齐 kind: exception 异常流转、race_policy 冲突裁决，或在 .qnt/.tla 补齐失败/取消动作",
+			})
+		}
+	}
 
 	// 6. G4：核对每个跨事务/提交后异步切分点均被显式纳管并开启 R21 崩溃交错检查，且多表原子事务已聚合
 	nonWaivedSplits := 0
@@ -467,6 +505,15 @@ func buildFormalSpecCoverageView(specPath string, specRaw []byte) (*formalSpecCo
 			addEntityAliases(view.EntityTokens, eName)
 			for _, st := range ent.States {
 				view.StateTokens[strings.ToLower(strings.TrimSpace(st))] = true
+			}
+			if strings.TrimSpace(ent.CreatedBy.Event) != "" {
+				addEventActionAliases(view.EventAndActionTokens, ent.CreatedBy.Event)
+			}
+			for _, em := range ent.CreatedBy.Emits {
+				addEventActionAliases(view.EventAndActionTokens, em)
+			}
+			for _, pem := range ent.CreatedBy.PostCommitEmits {
+				addEventActionAliases(view.EventAndActionTokens, pem)
 			}
 			for _, tr := range ent.Transitions {
 				addEventActionAliases(view.EventAndActionTokens, tr.ID)

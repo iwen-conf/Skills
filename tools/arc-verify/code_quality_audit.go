@@ -381,6 +381,7 @@ func auditCodeLines(lines []string, regexLiterals bool) []string {
 	source := []byte(strings.Join(lines, "\n"))
 	code := append([]byte(nil), source...)
 	previous := byte(0)
+scan:
 	for i := 0; i < len(source); i++ {
 		start := i
 		ch := source[i]
@@ -403,10 +404,21 @@ func auditCodeLines(lines []string, regexLiterals bool) []string {
 				}
 				i++
 			}
+		case ch == '/' && regexLiterals && i+1 < len(source) && source[i+1] == '>':
+			// 2. JSX 自闭合 `/>` 绝非正则起点，作为普通代码符号跳过。
+			previous = '>'
+			i++
+			continue
 		case ch == '/' && regexLiterals && (previous == 0 || strings.ContainsRune("=(:,[!&|?{};", rune(previous))):
 			i++
 			inClass := false
 			for i < len(source) {
+				if source[i] == '\n' {
+					// 3. 未转义换行终止正则字面量，回退且不抹除跨行内容。
+					i = start
+					previous = '/'
+					continue scan
+				}
 				if source[i] == '\\' {
 					i += 2
 					continue

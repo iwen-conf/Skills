@@ -319,7 +319,7 @@ func executeSingleFormalSpec(absRoot, specPath, toolPref, artDir, manifestPath s
 	case strings.HasSuffix(low, ".qnt"):
 		return runQuintFormalSpec(absRoot, relPath, specPath, specSHA, artDir, timeoutSec)
 	case strings.HasSuffix(low, ".tla"):
-		return runTLAFormalSpec(absRoot, relPath, specPath, specSHA, toolPref, timeoutSec)
+		return runTLAFormalSpec(absRoot, relPath, specPath, specSHA, toolPref, artDir, timeoutSec)
 	default:
 		return FormalSpecResult{
 			SpecPath:            relPath,
@@ -427,13 +427,15 @@ func runQuintFormalSpec(absRoot, relPath, specPath, specSHA, artDir string, time
 	_ = os.MkdirAll(artDir, 0o755)
 	itfPath := filepath.Join(artDir, sanitizeNS(strings.TrimSuffix(filepath.Base(specPath), ".qnt"))+".itf.json")
 	res.ITFTracePath = itfPath
-	res.Command = fmt.Sprintf("quint verify --out-itf=%s %s", itfPath, specPath)
+	rawSrc, _ := os.ReadFile(specPath)
+	qArgs := buildQuintVerifyArgs(specPath, itfPath, string(rawSrc))
+	res.Command = "quint " + strings.Join(qArgs, " ")
 
 	// 2. 执行 quint verify 并在失败时解析生成的 ITF JSON 反例轨迹
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutSec)*time.Second)
 	defer cancel()
 	t0 := time.Now()
-	cmd := exec.CommandContext(ctx, quintBin, "verify", "--out-itf="+itfPath, specPath)
+	cmd := exec.CommandContext(ctx, quintBin, qArgs...)
 	cmd.Dir = absRoot
 	outBytes, runErr := cmd.CombinedOutput()
 	res.DurationMS = time.Since(t0).Milliseconds()
@@ -451,6 +453,139 @@ func runQuintFormalSpec(absRoot, relPath, specPath, specSHA, artDir string, time
 	return res
 }
 
+// buildQuintVerifyArgs 根据 .qnt 源码声明自动组装 --main、--invariant 与 --temporal 校验参数
+// 请求体
+// specPath .qnt 规格绝对路径
+// itfPath ITF 反例输出路径
+// rawSrc .qnt 源码文本
+// 响应体
+// args 传给 quint CLI 的完整参数切片
+func buildQuintVerifyArgs(specPath, itfPath, rawSrc string) []string {
+	// 1. 剥离注释后提取主模块名、safetyInv 不变量与全部 temporal 活性属性
+	clean := stripFormalComments(rawSrc)
+	args := []string{"verify", "--out-itf=" + itfPath}
+	reMod := regexp.MustCompile(`(?m)^\s*module\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{`)
+	if m := reMod.FindStringSubmatch(clean); m != nil && m[1] != "" {
+		stem := strings.TrimSuffix(filepath.Base(specPath), filepath.Ext(specPath))
+		if m[1] != stem {
+			args = append(args, "--main="+m[1])
+		}
+	}
+	reSafety := regexp.MustCompile(`\b(?:val|def|invariant)\s+safetyInv\b`)
+	reConserve := regexp.MustCompile(`\b(?:val|def|invariant)\s+conservationInv\b`)
+	reTopInv := regexp.MustCompile(`(?m)^\s*(?:pure\s+)?(?:val|def)\s+([A-Za-z_][A-Za-z0-9_]*Inv)\b`)
+	if reSafety.MatchString(clean) {
+		args = append(args, "--invariant=safetyInv")
+	} else if reConserve.MatchString(clean) {
+		args = append(args, "--invariant=conservationInv")
+	} else {
+		var customInvs []string
+		for _, im := range reTopInv.FindAllStringSubmatch(clean, -1) {
+			name := strings.TrimSpace(im[1])
+			if name != "" {
+				customInvs = appendUniqueStr(customInvs, name)
+			}
+		}
+		if len(customInvs) > 1 {
+			var filtered []string
+			for _, name := range customInvs {
+				if name != "varBoundsInv" {
+					filtered = append(filtered, name)
+				}
+			}
+			if len(filtered) > 0 {
+				customInvs = filtered
+			}
+		}
+		if len(customInvs) > 0 {
+			args = append(args, "--invariant="+strings.Join(customInvs, ","))
+		}
+	}
+	var temporals []string
+	for _, tm := range reQntTemporalDef.FindAllStringSubmatch(clean, -1) {
+		name := strings.TrimSpace(tm[1])
+		if name != "" {
+			temporals = appendUniqueStr(temporals, name)
+		}
+	}
+	if len(temporals) > 0 {
+		args = append(args, "--temporal="+strings.Join(temporals, ","))
+	}
+	args = append(args, specPath)
+	return args
+}
+
+// resolveOrSynthesizeTLAConfig 查找同目录 .cfg，缺失但 .tla 含 Spec/SafetyInv 时在产物目录自动合成配对 .cfg
+// 请求体
+// specPath .tla 规格绝对路径
+// artDir 产物隔离目录路径
+// 响应体
+// cfgPath 可用的 .cfg 文件路径
+// ok 是否存在或成功合成 .cfg
+func resolveOrSynthesizeTLAConfig(specPath, artDir string) (string, bool) {
+	// 1. 优先复用与 .tla 同目录同名的 .cfg
+	cfgPath := strings.TrimSuffix(specPath, filepath.Ext(specPath)) + ".cfg"
+	if _, err := os.Stat(cfgPath); err == nil {
+		return cfgPath, true
+	}
+	rawBytes, err := os.ReadFile(specPath)
+	if err != nil {
+		return "", false
+	}
+	clean := stripFormalComments(string(rawBytes))
+	hasSpec := regexp.MustCompile(`(?m)^\s*Spec\s*==`).MatchString(clean)
+	hasInit := regexp.MustCompile(`(?m)^\s*Init\s*==`).MatchString(clean)
+	hasNext := regexp.MustCompile(`(?m)^\s*Next\s*==`).MatchString(clean)
+	if !hasSpec && !(hasInit && hasNext) {
+		return "", false
+	}
+	var cfgLines []string
+	if hasSpec {
+		cfgLines = append(cfgLines, "SPECIFICATION Spec")
+	} else {
+		cfgLines = append(cfgLines, "INIT Init", "NEXT Next")
+	}
+	hasCheck := false
+	if regexp.MustCompile(`(?m)^\s*SafetyInv\s*==`).MatchString(clean) {
+		cfgLines = append(cfgLines, "INVARIANT SafetyInv")
+		hasCheck = true
+	}
+	if regexp.MustCompile(`(?m)^\s*ConservationInv\s*==`).MatchString(clean) {
+		cfgLines = append(cfgLines, "INVARIANT ConservationInv")
+		hasCheck = true
+	}
+	if regexp.MustCompile(`(?m)^\s*TypeOK\s*==`).MatchString(clean) {
+		cfgLines = append(cfgLines, "INVARIANT TypeOK")
+		hasCheck = true
+	}
+	if regexp.MustCompile(`(?m)^\s*EventuallyComplete\s*==`).MatchString(clean) {
+		cfgLines = append(cfgLines, "PROPERTY EventuallyComplete")
+		hasCheck = true
+	}
+	reLive := regexp.MustCompile(`(?m)^\s*(Live_[A-Za-z0-9_]+)\s*==`)
+	var liveProps []string
+	for _, lm := range reLive.FindAllStringSubmatch(clean, -1) {
+		liveProps = appendUniqueStr(liveProps, lm[1])
+	}
+	for _, lp := range liveProps {
+		cfgLines = append(cfgLines, "PROPERTY "+lp)
+		hasCheck = true
+	}
+	if !hasCheck {
+		return "", false
+	}
+	targetDir := artDir
+	if strings.TrimSpace(targetDir) == "" {
+		targetDir = filepath.Dir(specPath)
+	}
+	_ = os.MkdirAll(targetDir, 0o755)
+	autoCfg := filepath.Join(targetDir, sanitizeNS(strings.TrimSuffix(filepath.Base(specPath), filepath.Ext(specPath)))+".cfg")
+	if wErr := os.WriteFile(autoCfg, []byte(strings.Join(cfgLines, "\n")+"\n"), 0o644); wErr != nil {
+		return "", false
+	}
+	return autoCfg, true
+}
+
 // runTLAFormalSpec 调用 TLC 或 Apalache 对 .tla 规格执行穷举/符号模型检查并提取反例状态序列
 // 请求体
 // absRoot 仓库根目录
@@ -458,22 +593,19 @@ func runQuintFormalSpec(absRoot, relPath, specPath, specSHA, artDir string, time
 // specPath 规格绝对路径
 // specSHA 规格SHA256指纹
 // toolPref 引擎偏好（auto | tlc | apalache）
+// artDir 产物隔离目录路径
 // timeoutSec 执行超时秒数
 // 响应体
 // res TLA+ 模型检查收据
-func runTLAFormalSpec(absRoot, relPath, specPath, specSHA, toolPref string, timeoutSec int) FormalSpecResult {
-	// 1. 按偏好探测 apalache-mc、tlc 或 TLA2TOOLS_JAR + java
+func runTLAFormalSpec(absRoot, relPath, specPath, specSHA, toolPref, artDir string, timeoutSec int) FormalSpecResult {
+	// 1. 按偏好探测 apalache-mc、tlc 或 TLA2TOOLS_JAR + java，并自动定位或合成配对 .cfg
 	res := FormalSpecResult{
 		SpecPath:    relPath,
 		SpecSHA256:  specSHA,
 		Kind:        "tla",
 		InstallHint: "安装 TLA+/TLC (brew install tlaps 或配置 TLA2TOOLS_JAR) 或 apalache-mc",
 	}
-	cfgPath := strings.TrimSuffix(specPath, filepath.Ext(specPath)) + ".cfg"
-	hasCfg := false
-	if _, err := os.Stat(cfgPath); err == nil {
-		hasCfg = true
-	}
+	cfgPath, hasCfg := resolveOrSynthesizeTLAConfig(specPath, artDir)
 
 	var bin string
 	var args []string

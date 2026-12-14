@@ -88,6 +88,36 @@ func (v *formalSpecCoverageView) coversAtomicTxAggregation(modeledEnts []string)
 	return false
 }
 
+// resolveClosureAtomicMemberEntity 将 atomic_transitions 中的流转 ID 或 <entity>.created_by / @create:<entity> 解析为实体名
+// 请求体
+// raw atomic_transitions 单项文本
+// tidToEnt 流转 ID 到实体名的索引表
+// entities 模型实体字典
+// 响应体
+// entName 解析出的实体名（未命中为空）
+func resolveClosureAtomicMemberEntity(raw string, tidToEnt map[string]string, entities map[string]closureEntityYAML) string {
+	// 1. 优先查流转 ID，其次识别 <entity>.created_by 与 @create:<entity>
+	tok := strings.TrimSpace(raw)
+	if tok == "" {
+		return ""
+	}
+	if eName := tidToEnt[tok]; eName != "" {
+		return eName
+	}
+	cand := ""
+	if strings.HasSuffix(tok, ".created_by") {
+		cand = strings.TrimSpace(strings.TrimSuffix(tok, ".created_by"))
+	} else if strings.HasPrefix(tok, "@create:") {
+		cand = strings.TrimSpace(strings.TrimPrefix(tok, "@create:"))
+	}
+	if cand != "" {
+		if _, ok := entities[cand]; ok {
+			return cand
+		}
+	}
+	return ""
+}
+
 // txScopeCoversEntities 判断单个 tx_scopes 定义是否完整覆盖指定实体集合
 // 请求体
 // scName 事务作用域名称
@@ -97,10 +127,13 @@ func (v *formalSpecCoverageView) coversAtomicTxAggregation(modeledEnts []string)
 // 响应体
 // ok 完整覆盖返回 true
 func (v *formalSpecCoverageView) txScopeCoversEntities(scName string, sc closureTxScopeYAML, modeledEnts []string, allowTablesOnly bool) bool {
-	// 1. 收集该作用域的 atomic_transitions 及显式标注 tx_scope 所属的实体集合
+	// 1. 收集该作用域的 atomic_transitions、created_by.tx_scope 及显式标注 tx_scope 所属的实体集合
 	tidToEnt := map[string]string{}
 	covered := map[string]bool{}
 	for eName, ent := range v.ClosureModel.Entities {
+		if strings.TrimSpace(ent.CreatedBy.TxScope) == scName {
+			covered[eName] = true
+		}
 		for _, tr := range ent.Transitions {
 			tidToEnt[tr.ID] = eName
 			if strings.TrimSpace(tr.TxScope) == scName {
@@ -109,7 +142,7 @@ func (v *formalSpecCoverageView) txScopeCoversEntities(scName string, sc closure
 		}
 	}
 	for _, tid := range sc.AtomicTransitions {
-		if eName := tidToEnt[tid]; eName != "" {
+		if eName := resolveClosureAtomicMemberEntity(tid, tidToEnt, v.ClosureModel.Entities); eName != "" {
 			covered[eName] = true
 		}
 	}
@@ -309,7 +342,7 @@ func isAbortActionName(name string) bool {
 func isGenericLivenessName(name string) bool {
 	// 1. 排除 export-tla / export-quint 默认生成的通用属性与规范骨架名
 	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "eventuallycomplete", "eventually_complete", "complete", "spec", "init", "next", "vars", "safetyinv", "resourceconservation":
+	case "eventuallycomplete", "eventually_complete", "complete", "spec", "init", "next", "vars", "safetyinv", "resourceconservation", "varboundsinv", "var_bounds_inv":
 		return true
 	default:
 		return false
@@ -731,17 +764,24 @@ func splitTableColumn(src string) (table, column string, ok bool) {
 // 请求体
 // worldFlags Storyline 已声明的 world_flags 映射
 // 响应体
-// bound 小写键、table.column 与表名命中集合
+// bound 小写键、table.column、异步主题归一化变体与表名命中集合
 func buildStoryWorldFlagBound(worldFlags map[string]string) map[string]bool {
-	// 1. 登记 flag 键、精确源路径，并保留表名供纯 *.count 回退项按表匹配
+	// 1. 登记 flag 键、精确源路径、topic 变体，并保留表名供纯 *.count 回退项按表匹配
 	bound := map[string]bool{}
 	for k, v := range worldFlags {
 		bound[strings.ToLower(strings.TrimSpace(k))] = true
-		val := strings.ToLower(strings.TrimSpace(v))
+		rawVal := strings.TrimSpace(v)
+		val := strings.ToLower(rawVal)
 		if val == "" {
 			continue
 		}
 		bound[val] = true
+		if strings.HasPrefix(val, "topic:") {
+			rawTopic := strings.TrimSpace(rawVal[len("topic:"):])
+			for _, cand := range eventActionVariants(rawTopic) {
+				bound["topic_tok:"+cand] = true
+			}
+		}
 		if table, _, ok := splitTableColumn(val); ok {
 			bound[table] = true
 		}
@@ -757,13 +797,23 @@ func buildStoryWorldFlagBound(worldFlags map[string]string) map[string]bool {
 // 响应体
 // ok 已覆盖返回 true
 func storyWorldFlagCovered(flagKey, src string, bound map[string]bool) bool {
-	// 1. 允许键名或精确 table.column 命中；仅无状态/金额列的 *.count 回退项允许按表名放行
+	// 1. 允许键名、精确 table.column 或 topic: 事件变体命中；仅无状态/金额列的 *.count 回退项允许按表名放行
 	if bound[strings.ToLower(strings.TrimSpace(flagKey))] {
 		return true
 	}
-	srcLow := strings.ToLower(strings.TrimSpace(src))
+	rawSrc := strings.TrimSpace(src)
+	srcLow := strings.ToLower(rawSrc)
 	if srcLow != "" && bound[srcLow] {
 		return true
+	}
+	if strings.HasPrefix(srcLow, "topic:") {
+		rawTopic := strings.TrimSpace(rawSrc[len("topic:"):])
+		for _, cand := range eventActionVariants(rawTopic) {
+			if bound["topic_tok:"+cand] {
+				return true
+			}
+		}
+		return false
 	}
 	table, column, ok := splitTableColumn(srcLow)
 	if !ok {
@@ -859,6 +909,89 @@ func renderClosureCompletenessMarkdown(rep *ClosureCompletenessReport) string {
 			g.Classification, g.Category, g.Target, loc, g.Detail, g.Remediation)
 	}
 	return b.String()
+}
+
+// collectNonTxNodeMutatingTables 收集不属于任何 TxScope 的业务节点自身及其直属非事务子节点触碰的全部变更数据表
+// 请求体
+// node 当前业务节点
+// nodeByID 同入口链路的节点 ID 索引表
+// 响应体
+// tables 去重排序后的变更表名切片
+func collectNonTxNodeMutatingTables(node BusinessClosureNode, nodeByID map[string]BusinessClosureNode) []string {
+	// 1. 收集本节点及直属非事务子节点上的所有变更型数据库/锁操作表名
+	var out []string
+	for _, acc := range node.DBAccesses {
+		if isMutatingDBOp(acc.Operation) && acc.Table != "" {
+			out = appendUniqueStr(out, acc.Table)
+		}
+	}
+	for _, cid := range node.Children {
+		child, ok := nodeByID[cid]
+		if !ok || child.TxScopeID != "" {
+			continue
+		}
+		for _, acc := range child.DBAccesses {
+			if isMutatingDBOp(acc.Operation) && acc.Table != "" {
+				out = appendUniqueStr(out, acc.Table)
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// coversNonTxNodeRollback 核对无 TxManager 包装的变更节点（单表 CAS 或异步消费者）异常回滚分支是否已在规格中建模
+// 请求体
+// node 业务节点摘要
+// touchedTables 该节点涉及的变更表名列表
+// 响应体
+// ok 已覆盖返回 true
+func (v *formalSpecCoverageView) coversNonTxNodeRollback(node BusinessClosureNode, touchedTables []string) bool {
+	// 1. 对 .closure.yaml：核对涉及表对应的每个实体均具备 kind: exception、race_policy 或 tx_scopes.rollback_on
+	if v.SpecKind == "closure" && v.ClosureModel != nil {
+		modeledEnts := v.modeledClosureEntitiesForTables(touchedTables)
+		if len(modeledEnts) == 0 {
+			return false
+		}
+		for _, eName := range modeledEnts {
+			ent := v.ClosureModel.Entities[eName]
+			covered := v.EntityHasException[eName] || len(ent.RacePolicy) > 0
+			if !covered {
+				for scName, sc := range v.ClosureModel.TxScopes {
+					if len(sc.RollbackOn) > 0 && v.txScopeCoversEntities(scName, sc, []string{eName}, true) {
+						covered = true
+						break
+					}
+				}
+			}
+			if !covered {
+				return false
+			}
+		}
+		return true
+	}
+	// 2. 对 .qnt/.tla：核对 @rollback_on 注释或针对变更表的失败/取消/冲突动作
+	if v.AbortCoveredTables[normalizeGateToken(node.NodeID)] || v.AbortCoveredTables[normalizeGateToken(node.Symbol)] {
+		return true
+	}
+	checked := 0
+	for _, tbl := range touchedTables {
+		if !v.coversDBTable(tbl) {
+			continue
+		}
+		checked++
+		matched := false
+		for _, cand := range tableNameVariants(tbl) {
+			if v.AbortCoveredTables[cand] {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	return checked > 0
 }
 
 // isPureFKCountSource 判断世界状态候选项是否属于无状态/金额列时的纯外键计数回退项

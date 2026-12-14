@@ -11,25 +11,26 @@ import (
 )
 
 var (
-	reSQLSelectFrom    = regexp.MustCompile(`(?is)\bSELECT\b.*?\bFROM\s+["` + "`" + `]?([a-zA-Z_][a-zA-Z0-9_.]*)["` + "`" + `]?`)
-	reSQLInsertInto    = regexp.MustCompile(`(?is)\bINSERT\s+INTO\s+["` + "`" + `]?([a-zA-Z_][a-zA-Z0-9_.]*)["` + "`" + `]?`)
-	reSQLUpdateTbl     = regexp.MustCompile(`(?is)\bUPDATE\s+["` + "`" + `]?([a-zA-Z_][a-zA-Z0-9_.]*)["` + "`" + `]?\s+SET\s+(.*?)(?:\bWHERE\s+(.*)|$)`)
-	reSQLDeleteFrom    = regexp.MustCompile(`(?is)\bDELETE\s+FROM\s+["` + "`" + `]?([a-zA-Z_][a-zA-Z0-9_.]*)["` + "`" + `]?`)
-	reSQLSetStatus     = regexp.MustCompile(`(?i)\b((?:[a-zA-Z_][a-zA-Z0-9_]*)?(?:status|state|phase|stage))\s*=\s*(?:'([^']+)'|"([^"]+)"|([?$:@][a-zA-Z0-9_]+))`)
-	reSQLWhereStatus   = regexp.MustCompile(`(?i)\b((?:[a-zA-Z_][a-zA-Z0-9_]*)?(?:status|state|phase|stage|version|rev|revision|lock_version))\s*(=|IN)\s*(?:\(([^)]+)\)|'([^']+)'|"([^"]+)"|([?$:@][a-zA-Z0-9_]+))`)
-	reSQLDeltaAssign   = regexp.MustCompile(`(?i)\b([a-zA-Z_][a-zA-Z0-9_]*)\s*=\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*([+-])\s*([a-zA-Z0-9_?$:@]+)`)
-	reSQLVersionCol    = regexp.MustCompile(`(?i)(version|rev|revision|lock_version|optimistic_lock)`)
-	reSQLSoftDeleteCol = regexp.MustCompile(`(?i)(deleted_at|is_deleted|archived_at)`)
-	rePrismaOp         = regexp.MustCompile(`(?i)\b(?:prisma|tx|db)\.([a-zA-Z_][a-zA-Z0-9_]*)\.(findUnique|findFirst|findMany|create|createMany|update|updateMany|upsert|delete|deleteMany)\s*\(`)
-	reGormModelRef     = regexp.MustCompile(`(?i)(?:Model\(\s*&?([A-Za-z0-9_.]+)\{\}|Table\(\s*["` + "`" + `']([a-zA-Z0-9_.]+)["` + "`" + `']\s*\))`)
-	reTSRoute          = regexp.MustCompile(`(?i)\b\w+\.(get|post|put|patch|delete)\s*\(\s*["` + "`" + `'](/[^"` + "`" + `']*)["` + "`" + `']\s*,\s*([a-zA-Z_$][a-zA-Z0-9_$.]*)`)
-	reTSFuncDecl       = regexp.MustCompile(`^\s*(?:export\s+)?(?:async\s+)?function\s+([a-zA-Z_$][a-zA-Z0-9_$]*)\s*\(`)
-	reTSMethodDecl     = regexp.MustCompile(`^\s*(?:public\s+|private\s+|protected\s+)?(?:async\s+)?([a-zA-Z_$][a-zA-Z0-9_$]*)\s*\([^)]*\)\s*(?::[^{]+)?\{`)
-	rePyRouteDec       = regexp.MustCompile(`^\s*@\w+\.(get|post|put|patch|delete|route)\s*\(\s*["'](/[^"']*)["']`)
-	rePyFuncDef        = regexp.MustCompile(`^\s*(?:async\s+)?def\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*\(`)
-	rePolyCall         = regexp.MustCompile(`\b(?:await\s+)?([a-zA-Z_][a-zA-Z0-9_]*(?:\.[a-zA-Z_][a-zA-Z0-9_]*)?)\s*\(`)
-	rePolyEmit         = regexp.MustCompile(`(?i)\b(?:publish|emit|dispatch|produce|send_task|sendEvent)\s*\(\s*["` + "`" + `']([a-zA-Z0-9_.:/-]+)["` + "`" + `']`)
-	rePolySub          = regexp.MustCompile(`(?i)\b(?:subscribe|on|consume|register_handler)\s*\(\s*["` + "`" + `']([a-zA-Z0-9_.:/-]+)["` + "`" + `']\s*,\s*([a-zA-Z_][a-zA-Z0-9_.]*)`)
+	reSQLSelectFrom     = regexp.MustCompile(`(?is)\bSELECT\b.*?\bFROM\s+["` + "`" + `]?([a-zA-Z_][a-zA-Z0-9_.]*)["` + "`" + `]?`)
+	reSQLInsertInto     = regexp.MustCompile(`(?is)\bINSERT\s+INTO\s+["` + "`" + `]?([a-zA-Z_][a-zA-Z0-9_.]*)["` + "`" + `]?`)
+	reSQLUpdateTbl      = regexp.MustCompile(`(?is)\bUPDATE\s+["` + "`" + `]?([a-zA-Z_][a-zA-Z0-9_.]*)["` + "`" + `]?\s+SET\s+(.*?)(?:\bWHERE\s+(.*)|$)`)
+	reSQLDeleteFrom     = regexp.MustCompile(`(?is)\bDELETE\s+FROM\s+["` + "`" + `]?([a-zA-Z_][a-zA-Z0-9_.]*)["` + "`" + `]?`)
+	reSQLSetStatus      = regexp.MustCompile(`(?i)\b((?:[a-zA-Z_][a-zA-Z0-9_]*)?(?:status|state|phase|stage))\s*=\s*(?:'([^']+)'|"([^"]+)"|([?$:@][a-zA-Z0-9_]+))`)
+	reSQLWhereStatus    = regexp.MustCompile(`(?i)\b((?:[a-zA-Z_][a-zA-Z0-9_]*)?(?:status|state|phase|stage|version|rev|revision|lock_version))\s*(=|IN)\s*(?:\(([^)]+)\)|'([^']+)'|"([^"]+)"|([?$:@][a-zA-Z0-9_]+))`)
+	reSQLDeltaAssign    = regexp.MustCompile(`(?i)\b([a-zA-Z_][a-zA-Z0-9_]*)\s*=\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*([+-])\s*([a-zA-Z0-9_?$:@]+)`)
+	reSQLVersionCol     = regexp.MustCompile(`(?i)(version|rev|revision|lock_version|optimistic_lock)`)
+	reSQLSoftDeleteCol  = regexp.MustCompile(`(?i)(deleted_at|is_deleted|archived_at)`)
+	rePrismaOp          = regexp.MustCompile(`(?i)\b((?:this\.)?[a-zA-Z_$][a-zA-Z0-9_$]*)\.([a-zA-Z_][a-zA-Z0-9_]*)\.(findUnique|findFirst|findMany|create|createMany|update|updateMany|upsert|delete|deleteMany)\s*\(`)
+	reTSTxCallbackParam = regexp.MustCompile(`(?i)\$?transaction\s*\(\s*(?:async\s*)?(?:\(\s*([a-zA-Z_$][a-zA-Z0-9_$]*)|([a-zA-Z_$][a-zA-Z0-9_$]*)\s*=>)`)
+	reGormModelRef      = regexp.MustCompile(`(?i)(?:Model\(\s*&?([A-Za-z0-9_.]+)\{\}|Table\(\s*["` + "`" + `']([a-zA-Z0-9_.]+)["` + "`" + `']\s*\))`)
+	reTSRoute           = regexp.MustCompile(`(?i)\b\w+\.(get|post|put|patch|delete)\s*\(\s*["` + "`" + `'](/[^"` + "`" + `']*)["` + "`" + `']\s*,\s*([a-zA-Z_$][a-zA-Z0-9_$.]*)`)
+	reTSFuncDecl        = regexp.MustCompile(`^\s*(?:export\s+)?(?:async\s+)?function\s+([a-zA-Z_$][a-zA-Z0-9_$]*)\s*\(`)
+	reTSMethodDecl      = regexp.MustCompile(`^\s*(?:public\s+|private\s+|protected\s+)?(?:async\s+)?([a-zA-Z_$][a-zA-Z0-9_$]*)\s*\([^)]*\)\s*(?::[^{]+)?\{`)
+	rePyRouteDec        = regexp.MustCompile(`(?is)^\s*@[a-zA-Z_][a-zA-Z0-9_.]*\.(get|post|put|patch|delete|route)\s*\(\s*(?:path\s*=\s*)?["'](/[^"']*)["']`)
+	rePyFuncDef         = regexp.MustCompile(`^\s*(?:async\s+)?def\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*\(`)
+	rePolyCall          = regexp.MustCompile(`\b(?:await\s+)?([a-zA-Z_][a-zA-Z0-9_]*(?:\.[a-zA-Z_][a-zA-Z0-9_]*)?)\s*\(`)
+	rePolyEmit          = regexp.MustCompile(`(?i)\b(?:publish|emit|dispatch|produce|send_task|sendEvent)\s*\(\s*["` + "`" + `']([a-zA-Z0-9_.:/-]+)["` + "`" + `']`)
+	rePolySub           = regexp.MustCompile(`(?i)\b(?:subscribe|on|consume|register_handler)\s*\(\s*["` + "`" + `']([a-zA-Z0-9_.:/-]+)["` + "`" + `']\s*,\s*([a-zA-Z_][a-zA-Z0-9_.]*)`)
 )
 
 // schemaTableNode 描述单张数据库表的状态列、金额列、版本列、软删列与外键引用关系
@@ -506,9 +507,9 @@ func extractDBAccessesFromSnippet(snippet, file string, line int) []DBStateAcces
 			Evidence:  evidence,
 		})
 	}
-	if m := rePrismaOp.FindStringSubmatch(clean); m != nil {
-		tbl := normalizeTableToken(m[1])
-		opWord := strings.ToLower(m[2])
+	if m := rePrismaOp.FindStringSubmatch(clean); m != nil && isPrismaClientReceiver(m[1], m[3]) {
+		tbl := normalizeTableToken(m[2])
+		opWord := strings.ToLower(m[3])
 		op := "READ"
 		switch {
 		case strings.HasPrefix(opWord, "create") || opWord == "upsert":
@@ -718,14 +719,12 @@ func populatePolyglotClosureGraph(absRoot string, graph *closureRepoGraph) error
 					graph.Funcs[key] = meta
 					shortToKeys[m[1]] = appendUniqueStr(shortToKeys[m[1]], key)
 					bodies = append(bodies, polyBody{meta: meta, lines: lines[i : end+1], start: i + 1})
-					if i > 0 {
-						if rm := rePyRouteDec.FindStringSubmatch(lines[i-1]); rm != nil {
-							graph.Entries = append(graph.Entries, closureEntrySeed{
-								EntryID: strings.ToUpper(rm[1]) + "_" + sanitizeNS(rm[2]), Category: "http_api",
-								Method: strings.ToUpper(rm[1]), Route: rm[2], HandlerKey: key,
-								HandlerSymbol: meta.Symbol, Language: "python", File: rel, Line: i,
-							})
-						}
+					for _, rt := range extractPythonDecoratorRoutes(lines, i) {
+						graph.Entries = append(graph.Entries, closureEntrySeed{
+							EntryID: strings.ToUpper(rt.Method) + "_" + sanitizeNS(rt.Route), Category: "http_api",
+							Method: strings.ToUpper(rt.Method), Route: rt.Route, HandlerKey: key,
+							HandlerSymbol: meta.Symbol, Language: "python", File: rel, Line: rt.Line,
+						})
 					}
 					i = end
 				}
@@ -761,6 +760,7 @@ func populatePolyglotClosureGraph(absRoot string, graph *closureRepoGraph) error
 		txBraceDepth := 0
 		txSeq := 0
 		activeGroup := ""
+		activeTxVar := ""
 		for off, rawLine := range b.lines {
 			if off == 0 {
 				continue
@@ -780,6 +780,7 @@ func populatePolyglotClosureGraph(absRoot string, graph *closureRepoGraph) error
 					})
 					inTx = false
 					activeGroup = ""
+					activeTxVar = ""
 				}
 			}
 			// 2b. 检测事务块开启（Prisma $transaction / TypeORM .transaction / SQLAlchemy session.begin）
@@ -789,6 +790,10 @@ func populatePolyglotClosureGraph(absRoot string, graph *closureRepoGraph) error
 				inTx = true
 				txIndent = len(rawLine) - len(strings.TrimLeft(rawLine, " \t"))
 				txBraceDepth = strings.Count(rawLine, "{") - strings.Count(rawLine, "}")
+				activeTxVar = ""
+				if b.meta.Language == "typescript" {
+					activeTxVar = extractTSTxCallbackParam(trimmed)
+				}
 				mgr := "prisma.$transaction"
 				if b.meta.Language == "python" {
 					mgr = "sqlalchemy.session.begin"
@@ -808,6 +813,7 @@ func populatePolyglotClosureGraph(absRoot string, graph *closureRepoGraph) error
 					})
 					inTx = false
 					activeGroup = ""
+					activeTxVar = ""
 					continue
 				}
 			}
@@ -833,12 +839,17 @@ func populatePolyglotClosureGraph(absRoot string, graph *closureRepoGraph) error
 					UsesTxVar: inTx, TxGroupLocalID: activeGroup,
 				})
 			}
-			// 2f. 提取 SQL/ORM 读写动作
+			// 2f. 提取 SQL/ORM 读写动作（TS 闭包事务内识别误用全局 prisma/db 客户端逃逸）
 			if accesses := extractDBAccessesFromSnippet(trimmed, b.meta.File, ln); len(accesses) > 0 {
+				usesTx := inTx
+				escaped := false
+				if inTx && b.meta.Language == "typescript" && activeTxVar != "" {
+					usesTx, escaped = tsDBSnippetTxStatus(trimmed, activeTxVar)
+				}
 				for _, acc := range accesses {
 					b.meta.Actions = append(b.meta.Actions, closureRawAction{
 						Kind: "db_access", Line: ln, File: b.meta.File, CallExpr: trimmed,
-						UsesTxVar: inTx, TxGroupLocalID: activeGroup, DBAccess: acc,
+						UsesTxVar: usesTx, EscapedOuterCtx: escaped, TxGroupLocalID: activeGroup, DBAccess: acc,
 					})
 				}
 			}
@@ -854,10 +865,22 @@ func populatePolyglotClosureGraph(absRoot string, graph *closureRepoGraph) error
 				}
 				cands := shortToKeys[short]
 				if len(cands) == 1 {
+					usesTx := inTx
 					propagates := polyglotCallPassesCtxParam(trimmed, rawName, ctxParams)
+					escaped := false
+					if inTx && b.meta.Language == "typescript" && activeTxVar != "" {
+						if strings.HasPrefix(rawName, activeTxVar+".") || polyglotCallPassesCtxParam(trimmed, rawName, map[string]bool{activeTxVar: true}) {
+							usesTx = true
+							propagates = true
+						} else {
+							usesTx = false
+							propagates = false
+							escaped = true
+						}
+					}
 					b.meta.Actions = append(b.meta.Actions, closureRawAction{
 						Kind: "call", Line: ln, File: b.meta.File, CallTargetKey: cands[0], CallExpr: rawName,
-						EdgeKind: "SYNC_CALL", UsesTxVar: inTx, PropagatesCtx: propagates, TxGroupLocalID: activeGroup,
+						EdgeKind: "SYNC_CALL", UsesTxVar: usesTx, PropagatesCtx: propagates, EscapedOuterCtx: escaped, TxGroupLocalID: activeGroup,
 					})
 				} else if len(cands) >= 2 {
 					var syms []string
@@ -939,4 +962,146 @@ func polyglotCallPassesCtxParam(line, callName string, ctxParams map[string]bool
 		}
 	}
 	return false
+}
+
+// pyDecoratorRoute 描述从 Python 连续装饰器块中解析出的 HTTP 路由信息
+type pyDecoratorRoute struct {
+	// Method HTTP 方法名（GET/POST/PUT/PATCH/DELETE/ROUTE）
+	Method string
+	// Route 路由路径
+	Route string
+	// Line 路由装饰器起始行号（1-based）
+	Line int
+}
+
+// isPrismaClientReceiver 判断 ORM 调用接收者是否属于 Prisma/事务/数据库客户端，避免误报普通集合 delete
+// 请求体
+// receiver 接收者表达式（如 prisma、this.prisma、tx、trx、db）
+// opWord ORM 方法名
+// 响应体
+// ok 属于 Prisma/数据库客户端调用返回 true
+func isPrismaClientReceiver(receiver, opWord string) bool {
+	// 1. Prisma 专属复合方法直接放行，通用 CRUD 需核对客户端接收者命名约定
+	switch strings.ToLower(strings.TrimSpace(opWord)) {
+	case "findunique", "findfirst", "findmany", "createmany", "updatemany", "upsert", "deletemany":
+		return true
+	}
+	low := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(receiver), "this."))
+	switch low {
+	case "prisma", "tx", "trx", "db", "manager", "txclient", "client":
+		return true
+	}
+	return strings.HasSuffix(low, "prisma") || strings.HasSuffix(low, "tx") || strings.HasSuffix(low, "db") || strings.HasPrefix(low, "tx")
+}
+
+// extractPythonDecoratorRoutes 从 def/async def 向上回溯整个连续装饰器块（含多层与跨行括号装饰器）提取路由入口
+// 请求体
+// lines 文件按行切分的源码切片
+// defIdx 函数定义所在行下标（0-based）
+// 响应体
+// routes 提取出的全部路由装饰器切片
+func extractPythonDecoratorRoutes(lines []string, defIdx int) []pyDecoratorRoute {
+	// 1. 自 defIdx-1 向上收集连续装饰器块边界，正确跟踪跨行括号平衡
+	blockStart := defIdx
+	hasDecorator := false
+	closeBalance := 0
+	for j := defIdx - 1; j >= 0; j-- {
+		tr := strings.TrimSpace(lines[j])
+		if tr == "" || strings.HasPrefix(tr, "#") {
+			continue
+		}
+		wasInside := closeBalance > 0
+		closeBalance += strings.Count(tr, ")") - strings.Count(tr, "(")
+		if closeBalance < 0 {
+			closeBalance = 0
+		}
+		if strings.HasPrefix(tr, "@") {
+			blockStart = j
+			hasDecorator = true
+			continue
+		}
+		if wasInside || closeBalance > 0 {
+			blockStart = j
+			continue
+		}
+		break
+	}
+	if !hasDecorator || blockStart >= defIdx {
+		return nil
+	}
+
+	// 2. 将装饰器块拆分为独立的 @... 语句并逐条匹配路由装饰器正则
+	var routes []pyDecoratorRoute
+	curStmt := ""
+	curLine := 0
+	flush := func() {
+		if curStmt == "" {
+			return
+		}
+		if rm := rePyRouteDec.FindStringSubmatch(curStmt); rm != nil {
+			routes = append(routes, pyDecoratorRoute{
+				Method: strings.ToUpper(rm[1]),
+				Route:  rm[2],
+				Line:   curLine,
+			})
+		}
+		curStmt = ""
+		curLine = 0
+	}
+	for j := blockStart; j < defIdx; j++ {
+		tr := strings.TrimSpace(lines[j])
+		if tr == "" || strings.HasPrefix(tr, "#") {
+			continue
+		}
+		if strings.HasPrefix(tr, "@") {
+			flush()
+			curStmt = tr
+			curLine = j + 1
+		} else if curStmt != "" {
+			curStmt += " " + tr
+		}
+	}
+	flush()
+	return routes
+}
+
+// extractTSTxCallbackParam 从 TypeScript $transaction/.transaction 回调声明中提取事务句柄形参名
+// 请求体
+// line 事务开启行文本
+// 响应体
+// param 回调事务形参名（如 tx/trx/manager，未命中为空）
+func extractTSTxCallbackParam(line string) string {
+	// 1. 匹配 $transaction(async (tx) => 或 .transaction(tx => 两种箭头回调写法
+	m := reTSTxCallbackParam.FindStringSubmatch(line)
+	if m == nil {
+		return ""
+	}
+	return strings.TrimSpace(nonEmpty(m[1], m[2]))
+}
+
+// tsDBSnippetTxStatus 判断 TypeScript 事务块内 DB/ORM 操作是否使用了当前事务句柄还是逃逸到了全局客户端
+// 请求体
+// snippet 当前代码行文本
+// activeTxVar 当前事务回调形参名
+// 响应体
+// usesTx 是否运行在当前事务句柄上
+// escaped 是否显式误用了全局/外层客户端导致事务逃逸
+func tsDBSnippetTxStatus(snippet, activeTxVar string) (usesTx, escaped bool) {
+	// 1. 若命中 Prisma 客户端调用则直接比对接收者名与 activeTxVar；否则按词界检查 activeTxVar. 调用
+	if m := rePrismaOp.FindStringSubmatch(snippet); m != nil && isPrismaClientReceiver(m[1], m[3]) {
+		recv := strings.TrimSpace(m[1])
+		if recv == activeTxVar {
+			return true, false
+		}
+		return false, true
+	}
+	reTxRef := regexp.MustCompile(`\b` + regexp.QuoteMeta(activeTxVar) + `\s*\.`)
+	if reTxRef.MatchString(snippet) {
+		return true, false
+	}
+	reGlobalClient := regexp.MustCompile(`(?i)\b(?:this\.)?(?:prisma|db)\s*\.`)
+	if reGlobalClient.MatchString(snippet) {
+		return false, true
+	}
+	return true, false
 }

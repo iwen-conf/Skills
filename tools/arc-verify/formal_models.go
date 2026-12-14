@@ -391,7 +391,29 @@ type closureModelYAML struct {
 	Waivers []closureWaiverYAML `yaml:"waivers"`
 }
 
-// closureEntityYAML 描述单个业务实体的状态、流转、忽略、字段与竞态声明
+// closureCreatedByYAML 描述 .closure.yaml 中实体的创建动作、可选事务域及联动副作用
+type closureCreatedByYAML struct {
+	// Event 触发实体创建的事件名
+	Event string `yaml:"event"`
+	// Actor 触发创建的角色名
+	Actor string `yaml:"actor"`
+	// Guard 可选创建前置守卫表达式
+	Guard string `yaml:"guard"`
+	// TxScope 所属原子事务作用域名称
+	TxScope string `yaml:"tx_scope"`
+	// Emits 同步或内部联动事件列表
+	Emits []string `yaml:"emits"`
+	// PostCommitEmits 事务提交后派发的跨事务事件列表
+	PostCommitEmits []string `yaml:"post_commit_emits"`
+	// Acquires 创建时获取的资源锁列表
+	Acquires []string `yaml:"acquires"`
+	// Releases 创建时释放的资源锁列表
+	Releases []string `yaml:"releases"`
+	// Effects 创建时修改的数值或布尔变量映射
+	Effects map[string]string `yaml:"effects"`
+}
+
+// closureEntityYAML 描述单个业务实体的状态、创建动作、流转、忽略、字段与竞态声明
 type closureEntityYAML struct {
 	// States 状态枚举列表
 	States []string `yaml:"states"`
@@ -399,6 +421,8 @@ type closureEntityYAML struct {
 	Initial string `yaml:"initial"`
 	// Terminal 终态集合
 	Terminal []string `yaml:"terminal"`
+	// CreatedBy 实体创建动作定义（支持参与 tx_scopes 原子折叠与事件派发）
+	CreatedBy closureCreatedByYAML `yaml:"created_by"`
 	// Transitions 允许的状态流转列表
 	Transitions []struct {
 		// ID 流转编号

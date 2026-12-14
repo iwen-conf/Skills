@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"strings"
 )
@@ -399,7 +400,7 @@ func tryEmitFormalTaskProof(ledger *StoryLedger, graphID, taskID, obligationOver
 		return emitStoryProofRejection(graphID, taskID, obligationID, "", "", "no formal verification run recorded in ledger", nil), true
 	}
 
-	// 2. 当义务为 all 时严禁使用 --spec 局部单文件运行放行，并核对当前磁盘全部形式化规格均已 PASS
+	// 2. 当义务为 all 时严禁使用 --spec 局部单文件运行或独立 closure_gate 运行放行，并核对当前磁盘全部形式化规格及配对闸门均已 PASS
 	if obligationID == "all" {
 		var (
 			selectedRec *FormalRunRecord
@@ -407,6 +408,10 @@ func tryEmitFormalTaskProof(ledger *StoryLedger, graphID, taskID, obligationOver
 			sawSingle   bool
 		)
 		for i := range runs {
+			if runs[i].Kind == "closure_gate" {
+				sawSingle = true
+				continue
+			}
 			var rep FormalCheckReport
 			_ = json.Unmarshal([]byte(runs[i].SummaryJSON), &rep)
 			if rep.Scope == "single_spec" {
@@ -449,6 +454,9 @@ func tryEmitFormalTaskProof(ledger *StoryLedger, graphID, taskID, obligationOver
 		}
 		passedBySpec := map[string]bool{}
 		for _, r := range selectedRep.Results {
+			if strings.HasSuffix(strings.ToLower(r.SpecPath), "#closure-gate") && Verdict(r.Verdict) != VerdictPass {
+				return emitStoryProofRejection(graphID, taskID, obligationID, "", selectedRec.RunID, "paired closure gate "+r.SpecPath+" verdict is "+r.Verdict+": "+nonEmpty(r.FailureReason, "completeness gap detected"), ctxInfo), true
+			}
 			if Verdict(r.Verdict) == VerdictPass {
 				passedBySpec[strings.TrimPrefix(filepath.ToSlash(filepath.Clean(r.SpecPath)), "./")] = true
 			}
@@ -480,19 +488,104 @@ func tryEmitFormalTaskProof(ledger *StoryLedger, graphID, taskID, obligationOver
 		}, "", "  ")), true
 	}
 
-	// 3. 当义务指向具体规格文件时，按规格路径检索最新匹配收据并核验单项 PASS 与修订一致性
+	// 3. 当义务指向具体规格文件或 #closure-gate 时，按最新匹配收据核验主规格与配对 #closure-gate 双 PASS 及修订一致性
+	const closureGateSuffix = "#closure-gate"
+	wantsGate := strings.HasSuffix(strings.ToLower(obligationID), closureGateSuffix)
+	baseObl := obligationID
+	if wantsGate {
+		baseObl = obligationID[:len(obligationID)-len(closureGateSuffix)]
+	}
 	for i := range runs {
+		rec := runs[i]
+		if rec.Kind == "closure_gate" {
+			if !wantsGate {
+				continue
+			}
+			var gateRep ClosureCompletenessReport
+			if uErr := json.Unmarshal([]byte(rec.SummaryJSON), &gateRep); uErr != nil {
+				continue
+			}
+			gateSpec := nonEmpty(gateRep.SpecPath, rec.SpecPath)
+			if !formalSpecMatchesObligation(gateSpec, baseObl) {
+				continue
+			}
+			if Verdict(rec.Verdict) != VerdictPass || Verdict(gateRep.Verdict) != VerdictPass {
+				reason := "latest closure gate verdict for " + gateSpec + closureGateSuffix + " is " + nonEmpty(gateRep.Verdict, rec.Verdict)
+				if len(gateRep.Gaps) > 0 {
+					reason += ": " + gateRep.Gaps[0].Category + " " + gateRep.Gaps[0].Target
+				}
+				return emitStoryProofRejection(graphID, taskID, obligationID, "", rec.RunID, reason, nil), true
+			}
+			targetRoot := canonicalRepoRoot(nonEmpty(rec.RepoRoot, "."))
+			okRev, curHead, curTree := isRevisionCurrent(targetRoot, ledger.path, rec.SourceCommit, rec.SourceTreeSHA256)
+			specSHA := nonEmpty(gateRep.SpecSHA256, rec.SpecSHA256)
+			ctxInfo := &taskProofContextInfo{
+				Graph:        graphID,
+				Environment:  rec.Engine,
+				Target:       gateSpec + closureGateSuffix,
+				SourceCommit: curHead,
+				SourceSHA256: curTree,
+				ConfigSHA256: specSHA,
+				GraphSHA256:  specSHA,
+				SourceRoot:   targetRoot,
+				ConfigPath:   gateSpec,
+			}
+			if !okRev {
+				return emitStoryProofRejection(graphID, taskID, obligationID, "STALE", rec.RunID, "source commit or worktree changed since closure gate receipt", ctxInfo), true
+			}
+			return emitRawJSON(json.MarshalIndent(taskProofResponse{
+				Version:         1,
+				Graph:           graphID,
+				Task:            taskID,
+				ObligationID:    obligationID,
+				Run:             rec.RunID,
+				Round:           rec.Kind,
+				Verdict:         string(VerdictPass),
+				ProofScope:      "linked_task_evidence",
+				InputsUnchanged: true,
+				EvidenceStatus:  string(VerdictPass),
+				Context:         ctxInfo,
+				RAWSHA256:       []string{rec.ReceiptSHA256},
+				ReceiptSHA256:   rec.ReceiptSHA256,
+			}, "", "  ")), true
+		}
 		var rep FormalCheckReport
-		if uErr := json.Unmarshal([]byte(runs[i].SummaryJSON), &rep); uErr != nil {
+		if uErr := json.Unmarshal([]byte(rec.SummaryJSON), &rep); uErr != nil {
 			continue
 		}
 		for _, r := range rep.Results {
-			if !formalSpecMatchesObligation(r.SpecPath, obligationID) {
-				continue
+			isGateEntry := r.Kind == "closure_gate" || strings.HasSuffix(strings.ToLower(r.SpecPath), closureGateSuffix)
+			if wantsGate {
+				if !isGateEntry {
+					continue
+				}
+				rawBase := r.SpecPath
+				if strings.HasSuffix(strings.ToLower(rawBase), closureGateSuffix) {
+					rawBase = rawBase[:len(rawBase)-len(closureGateSuffix)]
+				}
+				if !formalSpecMatchesObligation(rawBase, baseObl) {
+					continue
+				}
+			} else {
+				if isGateEntry || !formalSpecMatchesObligation(r.SpecPath, obligationID) {
+					continue
+				}
 			}
-			rec := runs[i]
 			if Verdict(r.Verdict) != VerdictPass {
 				return emitStoryProofRejection(graphID, taskID, obligationID, "", rec.RunID, "latest formal verdict for "+r.SpecPath+" is "+r.Verdict, nil), true
+			}
+			if !wantsGate {
+				wantPeer := strings.ToLower(strings.TrimPrefix(filepath.ToSlash(filepath.Clean(r.SpecPath)), "./")) + closureGateSuffix
+				for _, peer := range rep.Results {
+					normPeer := strings.ToLower(strings.TrimPrefix(filepath.ToSlash(filepath.Clean(peer.SpecPath)), "./"))
+					if normPeer == wantPeer && Verdict(peer.Verdict) != VerdictPass {
+						return emitStoryProofRejection(
+							graphID, taskID, obligationID, "", rec.RunID,
+							fmt.Sprintf("paired closure gate %s verdict is %s: %s", peer.SpecPath, peer.Verdict, nonEmpty(peer.FailureReason, "completeness gap detected")),
+							nil,
+						), true
+					}
+				}
 			}
 			targetRoot := canonicalRepoRoot(nonEmpty(rec.RepoRoot, "."))
 			okRev, curHead, curTree := isRevisionCurrent(targetRoot, ledger.path, rec.SourceCommit, rec.SourceTreeSHA256)

@@ -63,7 +63,7 @@ func validateTracesAgainstSpec(specPath, traceSource string, steps []observedTra
 	}
 	for i, st := range steps {
 		rep.StepsChecked++
-		entName, evName := splitChoiceEntityEvent(st.Choice, model.Entities)
+		entName, evName := splitChoiceEntityEvent(st.Choice, &model)
 		ent, okEnt := model.Entities[entName]
 		if !okEnt {
 			rep.SpecGapCount++
@@ -76,8 +76,8 @@ func validateTracesAgainstSpec(specPath, traceSource string, steps []observedTra
 			})
 			continue
 		}
-		beforeSt := extractObservedEntityState(entName, st.BeforeState, "")
-		afterSt := extractObservedEntityState(entName, st.AfterState, st.ActualStatus)
+		beforeSt := extractObservedEntityState(entName, &model, st.BeforeState, "")
+		afterSt := extractObservedEntityState(entName, &model, st.AfterState, st.ActualStatus)
 		matched, classification, reason := checkClosureTransition(ent, evName, beforeSt, afterSt)
 		if !matched {
 			if classification == "SPECIFICATION_GAP" {
@@ -239,38 +239,121 @@ func loadObservedTracesFromJSONL(path string) ([]observedTraceStep, error) {
 	return out, nil
 }
 
-// splitChoiceEntityEvent 将形如 "order.confirm_order" 的步骤动作拆分为实体名与事件名
+// splitChoiceEntityEvent 将形如 "order.confirm_order" 或 "orders.confirm_order" 的步骤动作拆分为模型实体名与事件名
 // 请求体
 // choice 动作字符串
-// entities 模型实体字典
+// model 业务闭环模型指针
 // 响应体
-// entName 解析出的实体名
+// entName 解析出的模型实体名
 // evName 解析出的事件名
-func splitChoiceEntityEvent(choice string, entities map[string]closureEntityYAML) (string, string) {
-	// 1. 优先按点号拆分实体与事件，未带点号且模型仅单实体时回退唯一实体
+func splitChoiceEntityEvent(choice string, model *closureModelYAML) (string, string) {
+	// 1. 优先按点号拆分并按精确实体名、code_bindings.entities 表名与单复数变形匹配模型实体
 	clean := strings.TrimSpace(choice)
-	if dot := strings.IndexByte(clean, '.'); dot > 0 {
-		return clean[:dot], clean[dot+1:]
+	if model == nil {
+		if dot := strings.IndexByte(clean, '.'); dot > 0 {
+			return clean[:dot], clean[dot+1:]
+		}
+		return "", clean
 	}
-	if len(entities) == 1 {
-		for k := range entities {
+	if dot := strings.IndexByte(clean, '.'); dot > 0 {
+		prefix, ev := clean[:dot], clean[dot+1:]
+		if _, ok := model.Entities[prefix]; ok {
+			return prefix, ev
+		}
+		var entNames []string
+		for k := range model.Entities {
+			entNames = append(entNames, k)
+		}
+		sort.Strings(entNames)
+		for _, en := range entNames {
+			if entityMatchesTable(en, prefix, model.CodeBindings.Entities) {
+				return en, ev
+			}
+		}
+		return prefix, ev
+	}
+	if len(model.Entities) == 1 {
+		for k := range model.Entities {
 			return k, clean
 		}
+	}
+	// 2. 无点号且多实体时，尝试按事件唯一归属反查实体名
+	var matched []string
+	for en, ent := range model.Entities {
+		if strings.TrimSpace(ent.CreatedBy.Event) == clean {
+			matched = append(matched, en)
+			continue
+		}
+		for _, tr := range ent.Transitions {
+			if tr.Event == clean {
+				matched = append(matched, en)
+				break
+			}
+		}
+	}
+	if len(matched) == 1 {
+		return matched[0], clean
 	}
 	return "", clean
 }
 
-// extractObservedEntityState 从观测状态映射中提取目标实体的当前状态值
+// extractObservedEntityState 从观测状态映射中按实体名、code_bindings 表列及单复数变形提取实体当前状态值
 // 请求体
 // entName 实体名称
+// model 业务闭环模型指针（可为 nil）
 // stateMap 观测状态键值对
 // fallback 备用状态字段（如 actual_status）
 // 响应体
 // state 归一化状态字符串
-func extractObservedEntityState(entName string, stateMap FactMap, fallback string) string {
-	// 1. 按 <entity>_status、<entity>、status 优先级查找观测值
-	for _, key := range []string{entName + "_status", entName, "status"} {
+func extractObservedEntityState(entName string, model *closureModelYAML, stateMap FactMap, fallback string) string {
+	// 1. 构建候选观测键列表（实体直连键 -> code_bindings 表列键 -> 单复数表名变形键 -> 单实体兜底 status）
+	var keys []string
+	keys = appendUniqueStr(keys, entName+"_status")
+	keys = appendUniqueStr(keys, entName)
+	keys = appendUniqueStr(keys, entName+".status")
+	statusCol := "status"
+	if model != nil {
+		if eb, ok := model.CodeBindings.Entities[entName]; ok {
+			if sc := strings.TrimSpace(eb.StatusColumn); sc != "" {
+				statusCol = sc
+				keys = appendUniqueStr(keys, entName+"_"+strings.ToLower(sc))
+				keys = appendUniqueStr(keys, entName+"."+sc)
+			}
+			if tbl := strings.TrimSpace(eb.Table); tbl != "" {
+				keys = appendUniqueStr(keys, tbl+"_"+strings.ToLower(statusCol))
+				keys = appendUniqueStr(keys, tbl+"."+statusCol)
+				keys = appendUniqueStr(keys, tbl+"_status")
+				keys = appendUniqueStr(keys, tbl)
+				for _, tv := range tableNameVariants(tbl) {
+					keys = appendUniqueStr(keys, tv+"_"+strings.ToLower(statusCol))
+					keys = appendUniqueStr(keys, tv+"."+statusCol)
+				}
+			}
+		}
+	}
+	for _, ev := range tableNameVariants(entName) {
+		keys = appendUniqueStr(keys, ev+"_"+strings.ToLower(statusCol))
+		keys = appendUniqueStr(keys, ev+"."+statusCol)
+		keys = appendUniqueStr(keys, ev+"_status")
+		keys = appendUniqueStr(keys, ev)
+	}
+	if model == nil || len(model.Entities) <= 1 {
+		keys = appendUniqueStr(keys, statusCol)
+		keys = appendUniqueStr(keys, "status")
+	}
+
+	lowIndex := map[string]FactValue{}
+	for k, fv := range stateMap {
+		lowIndex[strings.ToLower(strings.TrimSpace(k))] = fv
+	}
+	for _, key := range keys {
 		if fv, ok := stateMap[key]; ok {
+			val := strings.TrimSpace(formatFactValueBrief(fv))
+			if val != "" && val != "null" {
+				return val
+			}
+		}
+		if fv, ok := lowIndex[strings.ToLower(key)]; ok {
 			val := strings.TrimSpace(formatFactValueBrief(fv))
 			if val != "" && val != "null" {
 				return val
@@ -299,7 +382,7 @@ func extractFirstStatusValue(stateMap FactMap, fallback string) string {
 	return strings.TrimSpace(fallback)
 }
 
-// checkClosureTransition 核对单步 (beforeSt, evName -> afterSt) 是否满足实体的 transitions 或 ignores 规约
+// checkClosureTransition 核对单步 (beforeSt, evName -> afterSt) 是否满足实体的 created_by、transitions 或 ignores 规约
 // 请求体
 // ent 实体模型定义
 // evName 触发事件名
@@ -310,9 +393,15 @@ func extractFirstStatusValue(stateMap FactMap, fallback string) string {
 // cls 偏离归类（FAIL | SPECIFICATION_GAP）
 // reason 偏离原因说明
 func checkClosureTransition(ent closureEntityYAML, evName, beforeSt, afterSt string) (bool, string, string) {
-	// 1. 先检查事件是否在模型 transitions 或 ignores 中声明
+	// 1. 先检查 created_by 创建首步、transitions 流转与 ignores 声明
 	eventDeclared := false
 	var allowedTargets []string
+	if strings.TrimSpace(ent.CreatedBy.Event) != "" && ent.CreatedBy.Event == evName {
+		eventDeclared = true
+		if isUncreatedStateToken(beforeSt) {
+			allowedTargets = append(allowedTargets, ent.Initial)
+		}
+	}
 	for _, t := range ent.Transitions {
 		if t.Event == evName {
 			eventDeclared = true
@@ -324,7 +413,7 @@ func checkClosureTransition(ent closureEntityYAML, evName, beforeSt, afterSt str
 	for _, ig := range ent.Ignores {
 		if ig.Event == evName {
 			eventDeclared = true
-			if stateMatchesIgnoreSet(beforeSt, ig.States, ent) {
+			if len(allowedTargets) == 0 && stateMatchesIgnoreSet(beforeSt, ig.States, ent) {
 				if afterSt == "" || strings.EqualFold(afterSt, beforeSt) {
 					return true, "", ""
 				}
@@ -373,7 +462,7 @@ func stateMatchesIgnoreSet(state string, ignoreStates []string, ent closureEntit
 	return false
 }
 
-// checkClosureInvariantsOnAfterState 校验动作后观测状态是否违背模型中声明的全局不变量
+// checkClosureInvariantsOnAfterState 校验动作后观测状态是否违背模型变量上下界及全局不变量（含 expr 与 when->then）
 // 请求体
 // model 业务闭环模型指针
 // primaryEnt 当前主实体名
@@ -382,11 +471,49 @@ func stateMatchesIgnoreSet(state string, ignoreStates []string, ent closureEntit
 // 响应体
 // errMsg 若违背不变量则返回具体原因，否则返回空串
 func checkClosureInvariantsOnAfterState(model *closureModelYAML, primaryEnt, afterSt string, afterMap FactMap) string {
-	// 1. 对每条 when->then 跨实体不变量检查可观测实体状态是否满足
+	// 1. 构建强类型观测求值环境，并先核对模型变量的 min/max 数值边界
+	env := buildTraceEvalEnv(model, primaryEnt, afterSt, afterMap)
+	var varNames []string
+	for vn := range model.Variables {
+		varNames = append(varNames, vn)
+	}
+	sort.Strings(varNames)
+	for _, vn := range varNames {
+		spec := model.Variables[vn]
+		obsVal, ok := env[vn]
+		if !ok {
+			continue
+		}
+		num, isNum := factAsFloat(obsVal)
+		if !isNum {
+			continue
+		}
+		if strings.TrimSpace(spec.Min) != "" {
+			if minV, err := strconv.ParseFloat(strings.TrimSpace(spec.Min), 64); err == nil && num < minV {
+				return fmt.Sprintf("违背变量下界约束 %s >= %s: 运行时观测值=%v", vn, spec.Min, formatFactValueBrief(obsVal))
+			}
+		}
+		if strings.TrimSpace(spec.Max) != "" {
+			if maxV, err := strconv.ParseFloat(strings.TrimSpace(spec.Max), 64); err == nil && num > maxV {
+				return fmt.Sprintf("违背变量上界约束 %s <= %s: 运行时观测值=%v", vn, spec.Max, formatFactValueBrief(obsVal))
+			}
+		}
+	}
+
+	// 2. 依次核对每条 expr 表达式不变量与 when->then 跨实体状态不变量
 	for _, iv := range model.Invariants {
+		if strings.TrimSpace(iv.Expr) != "" {
+			if violated, detail := evalClosureInvariantExpr(iv.Expr, env); violated {
+				return fmt.Sprintf("违背模型表达式不变量 %s (%s): %s", iv.ID, iv.Desc, detail)
+			}
+			continue
+		}
+		if len(iv.When) == 0 && len(iv.Then) == 0 {
+			continue
+		}
 		whenHolds := true
 		for en, ss := range iv.When {
-			obs := extractObservedEntityState(en, afterMap, "")
+			obs := extractObservedEntityState(en, model, afterMap, "")
 			if en == primaryEnt && obs == "" {
 				obs = afterSt
 			}
@@ -399,7 +526,7 @@ func checkClosureInvariantsOnAfterState(model *closureModelYAML, primaryEnt, aft
 			continue
 		}
 		for en, ss := range iv.Then {
-			obs := extractObservedEntityState(en, afterMap, "")
+			obs := extractObservedEntityState(en, model, afterMap, "")
 			if en == primaryEnt && obs == "" {
 				obs = afterSt
 			}

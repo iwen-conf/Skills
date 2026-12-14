@@ -232,6 +232,11 @@ func scanAPIClosure(opts APIClosureScanOptions) (*APIClosureManifest, error) {
 						lastCommittedTxID = gid
 					}
 					localTxID = inheritedTxID
+				case "tx_resume":
+					if gid := localTxMap[act.TxGroupLocalID]; gid != "" {
+						localTxID = gid
+						lastCommittedTxID = ""
+					}
 				case "db_access":
 					entryClosure.OrderedChain[idxPos].DBAccesses = append(entryClosure.OrderedChain[idxPos].DBAccesses, act.DBAccess)
 					if act.DBAccess.Table != "" && !strings.HasPrefix(act.DBAccess.Table, "lock:") && !strings.HasPrefix(act.DBAccess.Table, "quota:") {
@@ -383,12 +388,13 @@ func scanAPIClosure(opts APIClosureScanOptions) (*APIClosureManifest, error) {
 				}
 			}
 
-			// 若本节点无任何下游业务子节点，则标记为最深层叶子业务节点
+			// 若本节点无任何下游业务子节点，则标记为最深层叶子业务节点（按符号+文件+事务上下文去重防跨事务菱形吞噬）
 			if len(entryClosure.OrderedChain[idxPos].Children) == 0 {
 				entryClosure.OrderedChain[idxPos].IsLeaf = true
 				leaf := entryClosure.OrderedChain[idxPos]
-				if !seenLeaf[leaf.Symbol+"@"+leaf.File] {
-					seenLeaf[leaf.Symbol+"@"+leaf.File] = true
+				leafKey := leaf.Symbol + "@" + leaf.File + "@" + leaf.TxScopeID + "@" + leaf.TxBoundaryKind
+				if !seenLeaf[leafKey] {
+					seenLeaf[leafKey] = true
 					mutating := len(leaf.EmittedEvents) > 0
 					for _, acc := range leaf.DBAccesses {
 						if isMutatingDBOp(acc.Operation) || acc.Operation == "READ_FOR_UPDATE" {

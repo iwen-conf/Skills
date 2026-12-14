@@ -245,6 +245,8 @@ def build_model(spec, add):
             e.created = {
                 "event": S(cb["event"]),
                 "actor": S(cb["actor"]),
+                "guard": (S(cb.get("guard")) or "").strip(),
+                "tx_scope": (S(cb.get("tx_scope")) or "").strip(),
                 "emits": [S(x) for x in as_list(cb.get("emits"))],
                 "post_commit_emits": [
                     S(x) for x in as_list(cb.get("post_commit_emits"))
@@ -410,10 +412,42 @@ def build_model(spec, add):
             for pev in t.post_commit_emits:
                 if pev not in sc["post_commit_emits"]:
                     sc["post_commit_emits"].append(pev)
+    for ename, e in m.ents.items():
+        if e.created and e.created.get("tx_scope"):
+            sc = m.tx_scopes.setdefault(
+                e.created["tx_scope"],
+                {
+                    "manager": "TxManager",
+                    "atomic_transitions": [],
+                    "tables": [],
+                    "rollback_on": [],
+                    "post_commit_emits": [],
+                },
+            )
+            create_ref = f"{ename}.created_by"
+            alt_ref = f"@create:{ename}"
+            if (
+                create_ref not in sc["atomic_transitions"]
+                and alt_ref not in sc["atomic_transitions"]
+            ):
+                sc["atomic_transitions"].append(create_ref)
+            for pev in e.created.get("post_commit_emits", []):
+                if pev not in sc["post_commit_emits"]:
+                    sc["post_commit_emits"].append(pev)
     for sc_name, sc in m.tx_scopes.items():
         for atid in sc["atomic_transitions"]:
             if atid in tid and not tid[atid].tx_scope:
                 tid[atid].tx_scope = sc_name
+            else:
+                mem = closure_formal.resolve_atomic_member(m, atid)
+                if mem is not None and getattr(mem, "is_create", False):
+                    ent_obj = m.ents.get(mem.ent)
+                    if (
+                        ent_obj is not None
+                        and ent_obj.created
+                        and not ent_obj.created.get("tx_scope")
+                    ):
+                        ent_obj.created["tx_scope"] = sc_name
         for pev in sc["post_commit_emits"]:
             if pev not in m.events:
                 add(
@@ -434,10 +468,15 @@ def build_model(spec, add):
         if sc.entity not in m.ents:
             add("R6", "ERROR", sname, f"场景主实体「{sc.entity}」未定义")
         for sid in as_list(sd.get("steps")):
-            if S(sid) not in tid:
-                add("R6", "ERROR", sname, f"步骤引用了不存在的流转「{sid}」")
+            sid_s = S(sid)
+            if sid_s in tid:
+                sc.steps.append(tid[sid_s])
             else:
-                sc.steps.append(tid[S(sid)])
+                mem = closure_formal.resolve_atomic_member(m, sid_s)
+                if mem is not None:
+                    sc.steps.append(mem)
+                else:
+                    add("R6", "ERROR", sname, f"步骤引用了不存在的流转「{sid}」")
         for r in sc.req:
             if r not in m.reqs:
                 add("R6", "ERROR", sname, f"引用了未登记的需求「{r}」")
@@ -660,7 +699,11 @@ def static_checks(m, add):
                         f"字段没有{role}（{'只读不写，数据从哪来？' if key == 'writers' else '只写不读，写了给谁用？'}）",
                     )
                 for r in refs:
-                    if not r.startswith("@") and r not in m.tid:
+                    if (
+                        not r.startswith("@")
+                        and r not in m.tid
+                        and closure_formal.resolve_atomic_member(m, r) is None
+                    ):
                         add(
                             "R6",
                             "ERROR",
@@ -682,9 +725,7 @@ def static_checks(m, add):
     while changed:
         changed = False
         for n in list(created):
-            for x in ents[n].created["emits"] + ents[n].created.get(
-                "post_commit_emits", []
-            ):
+            for x in all_emits_of_created(m, n, ents[n].created):
                 if x not in emitted0:
                     emitted0.add(x)
                     changed = True
@@ -700,6 +741,17 @@ def static_checks(m, add):
     for sc in m.scen.values():
         emitted, cur = set(emitted0), {}
         for k, t in enumerate(sc.steps):
+            if getattr(t, "is_create", False):
+                if m.src.get(t.ev) == "internal" and t.ev not in emitted:
+                    add(
+                        "R10",
+                        "ERROR",
+                        sc.name,
+                        f"第{k + 1}步 {t.id} 的触发事件「{t.ev}」没有被前序步骤发出——场景断链",
+                    )
+                cur[t.ent] = t.to
+                emitted |= set(all_emits_of_created(m, t.ent, ents[t.ent].created))
+                continue
             covered.add(t.id)
             if m.src.get(t.ev) == "internal" and t.ev not in emitted:
                 add(
@@ -746,6 +798,8 @@ def static_checks(m, add):
                 f"流转 {t.ent}:{t.frm}--{t.ev}-->{t.to} 没有被任何场景覆盖（没人验证过这条路能走通）",
             )
     for e in ents.values():
+        if not e.trans and e.initial in e.terminal:
+            continue
         ok = any(
             sc.type == "exception"
             and any(t.ent == e.name and t.kind == "exception" for t in sc.steps)
@@ -777,9 +831,7 @@ def static_checks(m, add):
                     g[t.ev].add(x)
                     carriers[(t.ev, x)].append(t)
         if e.created and m.src.get(e.created["event"]) == "internal":
-            for x in list(e.created["emits"]) + list(
-                e.created.get("post_commit_emits", [])
-            ):
+            for x in all_emits_of_created(m, e.name, e.created):
                 g[e.created["event"]].add(x)
     index, low, onst, st, sccs, counter = {}, {}, set(), [], [], [0]
 
@@ -866,15 +918,15 @@ def static_checks(m, add):
         by_ev_ent = collections.defaultdict(set)
         sources_in_scope = set()
         for atid in atids:
-            if atid not in m.tid:
+            tr = closure_formal.resolve_atomic_member(m, atid)
+            if tr is None:
                 add(
                     "R23",
                     "ERROR",
                     f"tx_scopes.{sc_name}",
-                    f"atomic_transitions 引用了不存在的流转「{atid}」",
+                    f"atomic_transitions 引用了不存在的流转或创建项「{atid}」",
                 )
                 continue
-            tr = m.tid[atid]
             ev_src = m.src.get(tr.ev)
             if ev_src:
                 sources_in_scope.add(ev_src)
@@ -981,12 +1033,35 @@ def all_emits_of_trans(m, t):
     return out
 
 
+def all_emits_of_created(m, ent_name, c):
+    """Return deduplicated emits + post_commit_emits + owning tx_scope post_commit_emits for an entity created_by."""
+    if not c:
+        return []
+    out = list(c.get("emits") or [])
+    for pev in c.get("post_commit_emits") or []:
+        if pev not in out:
+            out.append(pev)
+    tx_scopes = getattr(m, "tx_scopes", {}) or {}
+    c_scope = c.get("tx_scope") or ""
+    if c_scope and c_scope in tx_scopes:
+        for pev in tx_scopes[c_scope].get("post_commit_emits", []):
+            if pev not in out:
+                out.append(pev)
+    create_refs = {f"{ent_name}.created_by", f"@create:{ent_name}"}
+    for sc in tx_scopes.values():
+        if any(atid in create_refs for atid in (sc.get("atomic_transitions") or [])):
+            for pev in sc.get("post_commit_emits", []):
+                if pev not in out:
+                    out.append(pev)
+    return out
+
+
 def _is_api_closure_only_r23_target(target):
     """Return True when an R23 waiver targets an --api-closure parity item rather than static tx_scopes/model_options."""
     t = (target or "").strip()
     if not t:
         return False
-    if t == "model_options" or t.startswith("tx_scopes"):
+    if t in ("model_options", "tx_scopes") or t.startswith("tx_scopes."):
         return False
     return True
 
@@ -1106,20 +1181,22 @@ def model_check(m, add, max_states):
             )
         return evaluable + prose
 
-    # 预构建原子事务作用域索引：(tx_scope_name, event) -> [Trans]（按实体声明顺序）
+    # 预构建原子事务作用域索引：(tx_scope_name, event) -> [Trans | CreateBundleMember]（按实体声明顺序）
     atomic_groups = collections.defaultdict(list)
     atomic_member_lookup = {}
     for sc_name, sc in getattr(m, "tx_scopes", {}).items():
+        seen_scope_ent_ev = set()
         for atid in sc.get("atomic_transitions", []):
-            tr = m.tid.get(atid)
-            if tr is not None:
+            tr = closure_formal.resolve_atomic_member(m, atid)
+            if tr is not None and (tr.ev, tr.ent) not in seen_scope_ent_ev:
+                seen_scope_ent_ev.add((tr.ev, tr.ent))
                 atomic_groups[(sc_name, tr.ev)].append(tr)
                 atomic_member_lookup[(tr.ent, tr.ev)] = sc_name
     for key_pair, trs_list in atomic_groups.items():
         trs_list.sort(key=lambda t: idx[t.ent])
 
     def step_atomic_tx(est, bal, vtuple, sc_name, ev):
-        """将同一 TxManager 原子域内的多实体流转折叠为单个不可分割的原子跃迁，消除虚假中途崩溃态。"""
+        """将同一 TxManager 原子域内的多实体流转与创建折叠为单个不可分割的原子跃迁，消除虚假中途崩溃态。"""
         members = atomic_groups.get((sc_name, ev), [])
         if len(members) < 2:
             return None
@@ -1131,7 +1208,10 @@ def model_check(m, add, max_states):
         sc_spec = m.tx_scopes.get(sc_name, {})
         for tr in members:
             ei = idx[tr.ent]
-            if cur_est[ei] != tr.frm:
+            if getattr(tr, "is_create", False):
+                if cur_est[ei] is not None:
+                    return []
+            elif cur_est[ei] != tr.frm:
                 return []
             if tr.guard:
                 gv = closure_formal.eval_guard(tr.guard, env, known_symbols)
@@ -1157,8 +1237,12 @@ def model_check(m, add, max_states):
             cur_bal = b2
             cur_v = v2
             env = env_of(tuple(cur_est), cur_bal, cur_v)
-            all_emits.extend(tr.emits)
-            all_emits.extend(tr.post_commit_emits)
+            for em in tr.emits:
+                if em not in all_emits:
+                    all_emits.append(em)
+            for pev in tr.post_commit_emits:
+                if pev not in all_emits:
+                    all_emits.append(pev)
         for pev in sc_spec.get("post_commit_emits", []):
             if pev not in all_emits:
                 all_emits.append(pev)
@@ -1209,6 +1293,10 @@ def model_check(m, add, max_states):
         if cur is None:
             if e.created and e.created["event"] == ev:
                 c = e.created
+                if c.get("guard"):
+                    gv = closure_formal.eval_guard(c["guard"], env, known_symbols)
+                    if gv is False:
+                        return []
                 b2 = apply_res(bal, c["acq"], c["rel"], f"{n} 创建")
                 if b2 is None:
                     return []
@@ -1228,7 +1316,7 @@ def model_check(m, add, max_states):
                         est[:i] + (e.initial,) + est[i + 1 :],
                         b2,
                         v2,
-                        list(c["emits"]) + list(c.get("post_commit_emits", [])),
+                        all_emits_of_created(m, n, c),
                     )
                 ]
             return [(est, bal, vtuple, [])]
@@ -1892,6 +1980,15 @@ def main(argv=None):
             with open(a.out, "w", encoding="utf-8") as out_f:
                 out_f.write(rendered)
             print(f"EXPORTED: {a.out}")
+            if a.cmd == "export-tla":
+                cfg_out = (
+                    os.path.splitext(a.out)[0] + ".cfg"
+                    if a.out.lower().endswith(".tla")
+                    else a.out + ".cfg"
+                )
+                with open(cfg_out, "w", encoding="utf-8") as cfg_f:
+                    cfg_f.write(closure_formal.export_tla_cfg(m))
+                print(f"EXPORTED_CFG: {cfg_out}")
         else:
             print(rendered, end="")
         return 0

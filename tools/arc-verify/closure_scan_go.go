@@ -429,6 +429,12 @@ type goWalkContext struct {
 	ActiveTxGroup string
 	// TxSeq 局部事务块自增序号
 	TxSeq int
+	// ErrVarOrigins 局部 error 变量名到最近赋值调用短名的映射
+	ErrVarOrigins map[string]string
+	// InBranchDepth 当前所在条件分支嵌套深度（用于区分 if err != nil 早退返回与直线透传）
+	InBranchDepth int
+	// FuncReturnsError 当前函数或闭包签名末位返回值是否为 error
+	FuncReturnsError bool
 	// Graph 统一闭包图指针
 	Graph *closureRepoGraph
 }
@@ -451,6 +457,8 @@ func (idx *goRepoASTIndex) analyzeGoFuncBody(fi *goFileIndex, fn *ast.FuncDecl, 
 		CtxParamVars:      map[string]bool{},
 		ActiveTxVars:      map[string]bool{},
 		OuterNonTxCtxVars: map[string]bool{},
+		ErrVarOrigins:     map[string]string{},
+		FuncReturnsError:  funcTypeReturnsError(fn.Type),
 		Graph:             graph,
 	}
 	if fn.Recv != nil && len(fn.Recv.List) > 0 {
@@ -526,10 +534,10 @@ func (idx *goRepoASTIndex) walkGoStmtList(stmts []ast.Stmt, wctx *goWalkContext)
 			}
 			idx.inspectGoExprForActions(s.Cond, wctx)
 			if s.Body != nil {
-				idx.walkGoStmtList(s.Body.List, wctx)
+				idx.walkGoBranchBlock(s.Body.List, wctx)
 			}
 			if s.Else != nil {
-				idx.walkGoStmtList([]ast.Stmt{s.Else}, wctx)
+				idx.walkGoBranchBlock([]ast.Stmt{s.Else}, wctx)
 			}
 		case *ast.ForStmt:
 			if s.Init != nil {
@@ -562,7 +570,7 @@ func (idx *goRepoASTIndex) walkGoStmtList(stmts []ast.Stmt, wctx *goWalkContext)
 						for _, expr := range cc.List {
 							idx.inspectGoExprForActions(expr, wctx)
 						}
-						idx.walkGoStmtList(cc.Body, wctx)
+						idx.walkGoBranchBlock(cc.Body, wctx)
 					}
 				}
 			}
@@ -594,7 +602,7 @@ func (idx *goRepoASTIndex) walkGoStmtList(stmts []ast.Stmt, wctx *goWalkContext)
 								wctx.LocalVars[assignedVar] = caseType
 							}
 						}
-						idx.walkGoStmtList(cc.Body, wctx)
+						idx.walkGoBranchBlock(cc.Body, wctx)
 						if assignedVar != "" && len(cc.List) == 1 {
 							if hadPrev {
 								wctx.LocalVars[assignedVar] = prevType
@@ -612,7 +620,7 @@ func (idx *goRepoASTIndex) walkGoStmtList(stmts []ast.Stmt, wctx *goWalkContext)
 						if cc.Comm != nil {
 							idx.walkGoStmtList([]ast.Stmt{cc.Comm}, wctx)
 						}
-						idx.walkGoStmtList(cc.Body, wctx)
+						idx.walkGoBranchBlock(cc.Body, wctx)
 					}
 				}
 			}
@@ -659,20 +667,24 @@ func (idx *goRepoASTIndex) walkGoStmtList(stmts []ast.Stmt, wctx *goWalkContext)
 // 响应体
 // 无
 func (idx *goRepoASTIndex) handleGoAssignStmt(s *ast.AssignStmt, wctx *goWalkContext) {
-	// 1. 优先支持单调用多返回值解构（如 ok, helper, err := f.TryBuild()）的位置类型推导
-	if len(s.Rhs) == 1 && len(s.Lhs) > 1 {
+	// 1. 优先支持单调用多返回值解构（如 ok, helper, err := f.TryBuild()）的位置类型推导与 error 来源追踪
+	var singleResTypes []string
+	if len(s.Rhs) == 1 {
 		if call, ok := s.Rhs[0].(*ast.CallExpr); ok {
-			resTypes := idx.inferGoCallResultTypes(call, wctx)
-			for k, lhsExpr := range s.Lhs {
-				if k >= len(resTypes) {
-					break
-				}
-				if id, isID := lhsExpr.(*ast.Ident); isID && id.Name != "_" && resTypes[k] != "" && resTypes[k] != "error" {
-					wctx.LocalVars[id.Name] = resTypes[k]
+			singleResTypes = idx.inferGoCallResultTypes(call, wctx)
+			if len(s.Lhs) > 1 {
+				for k, lhsExpr := range s.Lhs {
+					if k >= len(singleResTypes) {
+						break
+					}
+					if id, isID := lhsExpr.(*ast.Ident); isID && id.Name != "_" && singleResTypes[k] != "" && singleResTypes[k] != "error" {
+						wctx.LocalVars[id.Name] = singleResTypes[k]
+					}
 				}
 			}
 		}
 	}
+	recordGoAssignErrOrigins(s, singleResTypes, wctx)
 	// 2. 推导左侧变量类型、追踪派生事务上下文/句柄，并扫描右侧调用表达式
 	for i, rhs := range s.Rhs {
 		var lhsIdent *ast.Ident
@@ -774,11 +786,11 @@ func (idx *goRepoASTIndex) handleGoAssignStmt(s *ast.AssignStmt, wctx *goWalkCon
 // 响应体
 // 无
 func (idx *goRepoASTIndex) handleGoReturnStmt(s *ast.ReturnStmt, wctx *goWalkContext) {
-	// 1. 先检查返回表达式中的调用，再提取具名业务错误常量或回滚语义
+	// 1. 先检查返回表达式中的调用，再提取具名业务错误常量或惯用 return err 回滚语义
 	line := idx.Fset.Position(s.Pos()).Line
-	for _, res := range s.Results {
+	for i, res := range s.Results {
 		idx.inspectGoExprForActions(res, wctx)
-		if label := extractGoErrorLabel(res); label != "" {
+		if label := resolveReturnRollbackLabel(res, i == len(s.Results)-1, wctx); label != "" {
 			wctx.Meta.Actions = append(wctx.Meta.Actions, closureRawAction{
 				Kind:           "rollback",
 				Line:           line,
@@ -877,6 +889,10 @@ func (idx *goRepoASTIndex) handleGoCallExpr(call *ast.CallExpr, wctx *goWalkCont
 			prevCtxParams := cloneBoolSet(wctx.CtxParamVars)
 			prevOuterNonTx := cloneBoolSet(wctx.OuterNonTxCtxVars)
 			prevLocalVars := cloneStringMap(wctx.LocalVars)
+			prevErrOrigins := cloneStringMap(wctx.ErrVarOrigins)
+			prevReturnsErr := wctx.FuncReturnsError
+			wctx.FuncReturnsError = funcTypeReturnsError(funcLit.Type)
+			wctx.ErrVarOrigins = cloneStringMap(prevErrOrigins)
 			if !joinedOuter {
 				wctx.TxSeq++
 				wctx.ActiveTxGroup = fmt.Sprintf("local_tx_%d", wctx.TxSeq)
@@ -935,6 +951,8 @@ func (idx *goRepoASTIndex) handleGoCallExpr(call *ast.CallExpr, wctx *goWalkCont
 			wctx.CtxParamVars = prevCtxParams
 			wctx.OuterNonTxCtxVars = prevOuterNonTx
 			wctx.LocalVars = prevLocalVars
+			wctx.ErrVarOrigins = prevErrOrigins
+			wctx.FuncReturnsError = prevReturnsErr
 			return
 		}
 	}

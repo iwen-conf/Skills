@@ -40,6 +40,8 @@ type derivedAction struct {
 	To string
 	// Behavior 映射到 Storyline 的六维预期行为
 	Behavior string
+	// FlagKey 绑定的 world_flags 键名（优先对齐 code_bindings 表列名）
+	FlagKey string
 }
 
 // deriveFormalArtifacts 从 .closure.yaml / .qnt / .tla / .itf.json 自动派生 6D Storyline 与多语言状态机测试骨架
@@ -157,8 +159,44 @@ func extractFromClosureYAML(raw []byte) (map[string]string, map[string]string, [
 	var actions []derivedAction
 	for _, en := range entNames {
 		e := m.Entities[en]
-		flags[en+"_status"] = en + ".status"
-		initSt[en+"_status"] = nonEmpty(e.Initial, "INIT")
+		eb := m.CodeBindings.Entities[en]
+		tbl := nonEmpty(strings.TrimSpace(eb.Table), en)
+		stCol := nonEmpty(strings.TrimSpace(eb.StatusColumn), "status")
+		primaryFlag := tbl + "_" + strings.ToLower(stCol)
+		flags[primaryFlag] = tbl + "." + stCol
+		initSt[primaryFlag] = nonEmpty(e.Initial, "INIT")
+		for _, ac := range eb.AmountColumns {
+			ac = strings.TrimSpace(ac)
+			if ac == "" {
+				continue
+			}
+			ak := tbl + "_" + strings.ToLower(ac)
+			flags[ak] = tbl + "." + ac
+			initVal := "0"
+			if vSpec, ok := m.Variables[ac]; ok && strings.TrimSpace(vSpec.Init) != "" {
+				initVal = strings.TrimSpace(vSpec.Init)
+			}
+			initSt[ak] = initVal
+		}
+		for _, vc := range eb.VersionColumns {
+			vc = strings.TrimSpace(vc)
+			if vc == "" {
+				continue
+			}
+			vk := tbl + "_" + strings.ToLower(vc)
+			flags[vk] = tbl + "." + vc
+			initSt[vk] = "1"
+		}
+		if strings.TrimSpace(e.CreatedBy.Event) != "" {
+			actions = append(actions, derivedAction{
+				Entity:   en,
+				Name:     e.CreatedBy.Event,
+				From:     "NONE",
+				To:       nonEmpty(e.Initial, "INIT"),
+				Behavior: "ALLOW_TRANSITION",
+				FlagKey:  primaryFlag,
+			})
+		}
 		for _, t := range e.Transitions {
 			beh := "ALLOW_TRANSITION"
 			if ev, ok := m.Events[t.Event]; ok && ev.Source == "timer" {
@@ -170,6 +208,7 @@ func extractFromClosureYAML(raw []byte) (map[string]string, map[string]string, [
 				From:     t.From,
 				To:       t.To,
 				Behavior: beh,
+				FlagKey:  primaryFlag,
 			})
 		}
 		for _, ig := range e.Ignores {
@@ -189,6 +228,7 @@ func extractFromClosureYAML(raw []byte) (map[string]string, map[string]string, [
 				From:     igState,
 				To:       igState,
 				Behavior: "IDEMPOTENT_REPLAY",
+				FlagKey:  primaryFlag,
 			})
 		}
 		var raceStates []string
@@ -203,8 +243,109 @@ func extractFromClosureYAML(raw []byte) (map[string]string, map[string]string, [
 				From:     st,
 				To:       "RESOLVED",
 				Behavior: "CONCURRENT_CONTENTION",
+				FlagKey:  primaryFlag,
 			})
 		}
+	}
+	for resName := range m.Resources {
+		if strings.HasPrefix(resName, "lock:") || strings.HasPrefix(resName, "quota:") {
+			rk := sanitizeNS(resName)
+			flags[rk] = resName
+			initSt[rk] = "0"
+		}
+	}
+	// 2. 补充被动外键耦合表（仅在 code_bindings.entities 声明而未在 entities 建状态机）与异步派发主题 world_flags
+	var extraBound []string
+	for k := range m.CodeBindings.Entities {
+		if _, ok := m.Entities[k]; !ok {
+			extraBound = append(extraBound, k)
+		}
+	}
+	sort.Strings(extraBound)
+	for _, en := range extraBound {
+		eb := m.CodeBindings.Entities[en]
+		tbl := nonEmpty(strings.TrimSpace(eb.Table), en)
+		hasCols := false
+		if stCol := strings.TrimSpace(eb.StatusColumn); stCol != "" {
+			fk := tbl + "_" + strings.ToLower(stCol)
+			flags[fk] = tbl + "." + stCol
+			initSt[fk] = "INIT"
+			hasCols = true
+		}
+		for _, ac := range eb.AmountColumns {
+			ac = strings.TrimSpace(ac)
+			if ac == "" {
+				continue
+			}
+			ak := tbl + "_" + strings.ToLower(ac)
+			flags[ak] = tbl + "." + ac
+			initSt[ak] = "0"
+			hasCols = true
+		}
+		for _, vc := range eb.VersionColumns {
+			vc = strings.TrimSpace(vc)
+			if vc == "" {
+				continue
+			}
+			vk := tbl + "_" + strings.ToLower(vc)
+			flags[vk] = tbl + "." + vc
+			initSt[vk] = "1"
+			hasCols = true
+		}
+		if !hasCols {
+			ck := tbl + "_active_count"
+			flags[ck] = tbl + ".count"
+			initSt[ck] = "0"
+		}
+	}
+	var asyncEvents []string
+	for _, en := range entNames {
+		e := m.Entities[en]
+		for _, ev := range e.CreatedBy.Emits {
+			if strings.TrimSpace(ev) != "" {
+				asyncEvents = appendUniqueStr(asyncEvents, strings.TrimSpace(ev))
+			}
+		}
+		for _, ev := range e.CreatedBy.PostCommitEmits {
+			if strings.TrimSpace(ev) != "" {
+				asyncEvents = appendUniqueStr(asyncEvents, strings.TrimSpace(ev))
+			}
+		}
+		for _, tr := range e.Transitions {
+			for _, ev := range tr.Emits {
+				if strings.TrimSpace(ev) != "" {
+					asyncEvents = appendUniqueStr(asyncEvents, strings.TrimSpace(ev))
+				}
+			}
+			for _, ev := range tr.PostCommitEmits {
+				if strings.TrimSpace(ev) != "" {
+					asyncEvents = appendUniqueStr(asyncEvents, strings.TrimSpace(ev))
+				}
+			}
+		}
+	}
+	for _, ts := range m.TxScopes {
+		for _, ev := range ts.PostCommitEmits {
+			if strings.TrimSpace(ev) != "" {
+				asyncEvents = appendUniqueStr(asyncEvents, strings.TrimSpace(ev))
+			}
+		}
+	}
+	for _, sb := range m.CodeBindings.CrossTxSplits {
+		if strings.TrimSpace(sb.Event) != "" {
+			asyncEvents = appendUniqueStr(asyncEvents, strings.TrimSpace(sb.Event))
+		}
+	}
+	for evName, evSpec := range m.Events {
+		if strings.EqualFold(strings.TrimSpace(evSpec.Source), "internal") {
+			asyncEvents = appendUniqueStr(asyncEvents, strings.TrimSpace(evName))
+		}
+	}
+	sort.Strings(asyncEvents)
+	for _, ev := range asyncEvents {
+		ak := "async_" + sanitizeNS(ev)
+		flags[ak] = "topic:" + ev
+		initSt[ak] = "IDLE"
 	}
 	return flags, initSt, actions, nil
 }
@@ -268,7 +409,8 @@ func extractFromTLASource(modelName, src string) (map[string]string, map[string]
 	initSt := map[string]string{modelName + "_state": "INIT"}
 	skip := map[string]bool{
 		"Init": true, "Next": true, "Spec": true, "TypeOK": true, "SafetyInv": true,
-		"ConservationInv": true, "EventuallyTerminal": true, "EventuallyComplete": true, "Complete": true,
+		"ConservationInv": true, "ResourceConservation": true, "VarBoundsInv": true,
+		"EventuallyTerminal": true, "EventuallyComplete": true, "Complete": true,
 	}
 	var actions []derivedAction
 	seen := map[string]bool{}
@@ -278,7 +420,7 @@ func extractFromTLASource(modelName, src string) (map[string]string, map[string]
 			continue
 		}
 		name := m[1]
-		if skip[name] || strings.HasSuffix(name, "Inv") || seen[name] {
+		if skip[name] || strings.HasSuffix(name, "Inv") || strings.HasPrefix(name, "Inv_") || strings.HasPrefix(name, "Live_") || strings.HasPrefix(name, "Eventually") || seen[name] {
 			continue
 		}
 		seen[name] = true
@@ -346,8 +488,12 @@ func buildDerivedStoryYAML(storyID string, worldFlags, initState map[string]stri
 	}
 	sort.Strings(flagKeys)
 	focal := storyID + ".id"
-	if len(flagKeys) > 0 {
-		focal = strings.Split(worldFlags[flagKeys[0]], ".")[0] + ".id"
+	for _, fk := range flagKeys {
+		src := worldFlags[fk]
+		if strings.Contains(src, ".") && !strings.HasPrefix(src, "topic:") && !strings.HasPrefix(src, "lock:") && !strings.HasPrefix(src, "quota:") && !strings.HasPrefix(src, "resource:") {
+			focal = strings.Split(src, ".")[0] + ".id"
+			break
+		}
 	}
 	fmt.Fprintf(&b, "story_id: %s\n", storyID)
 	fmt.Fprintf(&b, "focal_entity: %s\n", focal)
@@ -378,7 +524,11 @@ func buildDerivedStoryYAML(storyID string, worldFlags, initState map[string]stri
 		endID := strings.ToUpper(sanitizeNS(fmt.Sprintf("END_%02d_%s", idx+1, act.Name)))
 		endings = append(endings, endID)
 		flagKey := flagKeys[0]
-		if _, ok := worldFlags[act.Entity+"_status"]; ok {
+		if act.FlagKey != "" {
+			if _, ok := worldFlags[act.FlagKey]; ok {
+				flagKey = act.FlagKey
+			}
+		} else if _, ok := worldFlags[act.Entity+"_status"]; ok {
 			flagKey = act.Entity + "_status"
 		}
 		fmt.Fprintf(&b, "  - route_id: %s\n", rid)
@@ -400,7 +550,7 @@ func buildDerivedStoryYAML(storyID string, worldFlags, initState map[string]stri
 			}
 			fmt.Fprintf(&b, "          %s: %s\n", fk, val)
 		}
-		if act.Behavior == "ASYNC_HOLD_ESCAPE" || strings.Contains(strings.ToLower(act.To), "pending") || strings.Contains(strings.ToLower(act.To), "hold") || strings.Contains(strings.ToLower(act.To), "cooling") {
+		if act.Behavior == "ASYNC_HOLD_ESCAPE" || isIntermediateSuspendedStatus(act.To) {
 			b.WriteString("        anti_softlock: bounded_timer_converges\n")
 		}
 		if act.Behavior == "CONCURRENT_CONTENTION" {

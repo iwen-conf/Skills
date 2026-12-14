@@ -40,12 +40,20 @@ func observedFile(root, relative string) (string, int64, string, error) {
 		return "", 0, "", errors.New("unsafe or internal file path")
 	}
 	full := filepath.Join(root, clean)
-	// 2. 解析父目录符号链接阻断向工作区外部逃逸的软链穿越
-	parent, e := filepath.EvalSymlinks(filepath.Dir(full))
+	// 2. 回溯到仍存在的祖先目录后再解析符号链接，阻断向工作区外部逃逸的软链穿越
+	existingParent, e := existingAncestorDir(root, filepath.Dir(full))
 	if e != nil {
 		return "", 0, "", e
 	}
-	rel, e := filepath.Rel(root, parent)
+	resolvedParent, e := filepath.EvalSymlinks(existingParent)
+	if e != nil {
+		return "", 0, "", e
+	}
+	resolvedRoot, e := filepath.EvalSymlinks(root)
+	if e != nil {
+		return "", 0, "", e
+	}
+	rel, e := filepath.Rel(resolvedRoot, resolvedParent)
 	if e != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return "", 0, "", errors.New("file path escapes repository through symlink")
 	}
@@ -69,6 +77,41 @@ func observedFile(root, relative string) (string, int64, string, error) {
 	}
 	sha, err := shaFile(full)
 	return sha, st.Size(), "modified", err
+}
+
+// existingAncestorDir 从目标目录向上回溯到仓库根内第一个 os.Lstat 仍存在的祖先
+// 请求体
+// root 仓库根目录路径
+// dir 起始目录绝对路径
+// 响应体
+// ancestor 仍存在的最近祖先目录
+// err 祖先越出仓库根或 Lstat 非不存在错误
+func existingAncestorDir(root, dir string) (string, error) {
+	// 1. 规范化路径并拒绝从起始目录向上逃出仓库根
+	root = filepath.Clean(root)
+	cur := filepath.Clean(dir)
+	sep := string(filepath.Separator)
+	for {
+		rel, err := filepath.Rel(root, cur)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+sep) {
+			return "", errors.New("file path escapes repository through symlink")
+		}
+		_, err = os.Lstat(cur)
+		if err == nil {
+			return cur, nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+		if cur == root {
+			return "", err
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return "", err
+		}
+		cur = parent
+	}
 }
 
 // storeFile 在事务内对比并更新单文件哈希版本记录及索引事件
