@@ -40,10 +40,10 @@ On-demand operational reference shared across Antigravity/Gemini, Codex, Claude 
 - **Access**: Connect to remote instances (named test host, sync host `.31`, production) via SSH tunnel `ssh -L <local>:127.0.0.1:<remote> user@server` or remote `docker exec`. Prefer `usql` (SQL), `mongosh` (MongoDB), `redis-cli` / `iredis` (Redis).
 - **PG Release Qualification**: Route SQL/tx/lock/index/migration/replication/upgrade qualification to `arc-verify` (claim-based fail-closed evidence on remote prod-shaped instance; `BLOCKED`/`NOT_RUN` if missing).
 
-## 5. Local GUI & Browser (`cua-driver` Background + `agent-browser` + Edge)
+## 5. Local GUI & Browser (`ego-browser` / ego lite)
 
-- **Cua Driver**: Silent background daemon (`com.trycua.driver.silent`, `serve --no-overlay`, CLI `~/.local/bin/cua-driver`, MCP via `--socket`). Default `delivery_mode: "background"`, prefer `element_token`; never call `bring_to_front` / `get_desktop_state` / `foreground` unless user explicitly authorizes screen takeover; never `cua-driver stop` the shared daemon.
-- **Web & Chromium**: Use `agent-browser` CLI for lightweight browsing/scraping/E2E. Obscura is uninstalled (never invoke or reinstall). Real Chromium windows MUST use **Microsoft Edge** (`com.microsoft.edgemac`): `list_windows` / `launch_app` Edge first, then pass its `pid`/`window_id` to `get_browser_state` / `browser_prepare` (ban default Chrome/Brave/Arc/Safari).
+- **Web (2026-12-14)**: All AI browser work uses **ego lite** (`com.citrolabs.ego.lite`, `/Applications/ego lite.app`, CLI `~/.local/bin/ego-browser`). Before any web task, load the `ego-browser` skill and run `ego-browser skill`; follow that version's guide. Logged-in sites, forms, screenshots, scraping, Web UI acceptance, and viewport checks go through ego lite.
+- **Uninstalled**: `cua-driver`, `agent-browser`, and Obscura are gone. Do not call, reinstall, or add them as MCP. Do not default to Chrome, Brave, Arc, Safari, or Edge for agent web work. Native desktop GUI live acceptance is `BLOCKED` unless the surface is a web UI in ego lite.
 
 ## 6. Android Testing
 

@@ -19,12 +19,14 @@
   },
   "external_targets": {
     "apple-design": "~/.agents/repos/apple-design-skill",
-    "cua-driver": "~/.cua-driver/skills/cua-driver"
+    "cua-driver": "~/.cua-driver/skills/cua-driver",
+    "ego-browser": "~/.local/share/ego/ego-skills"
   },
   "allowed_external": [
     "agent-browser",
     "apple-design",
     "cua-driver",
+    "ego-browser",
     "rex"
   ],
   "external_pins": {

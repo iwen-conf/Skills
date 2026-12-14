@@ -3,7 +3,7 @@
 ## 1. Stage Gate Order & Privacy
 
 - **Third-Party Port**: `intake` (Store & Dev Center dedup + commercial license `Pass`) -> `boundary` (non-invasive wrapper feasibility & workload tier) -> `ship`.
-- **Original App**: `original` -> `ship`. **Installed App Upgrade**: `update` (read-only LPK Inspector via `agent-browser` + user confirmation before overwriting install).
+- **Original App**: `original` -> `ship`. **Installed App Upgrade**: `update` (read-only LPK Inspector via `ego-browser` + user confirmation before overwriting install).
 - Read `LAZYCAT_*` credentials strictly from process env; never write real `*.heiyu.space` domains, passwords, tokens, or cookies into repository files or commit logs.
 
 ## 2. LPK & Image Hard Limits

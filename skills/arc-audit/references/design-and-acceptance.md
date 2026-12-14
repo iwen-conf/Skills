@@ -58,16 +58,15 @@ Write findings under `.arc/artifacts/<slug>/design-review.md` (or return directl
 
 Never stop after a single happy-path click. Execute every applicable step for the target surface and save real PNG/JPEG/WebP screenshots or logs under `.arc/artifacts/<slug>/acceptance/`:
 
-#### A. Web Frontend / Full-Stack (`agent-browser` preferred CLI, `chrome-devtools` MCP, or Playwright)
+#### A. Web Frontend / Full-Stack (`ego-browser` / ego lite preferred; in-repo Playwright for scripted E2E)
 1. **Core User Journey (`01-happy-path.png`)**: Navigate real local URL, interact through real controls (no mocked APIs), verify visible UI outcome, confirm zero raw developer tokens (`CreateDeviceRequest`, probe IDs, raw debug keys) in user copy and no optimistic switch/toggle state contradicting backend status, and capture screenshot.
 2. **Hard Reload Persistence (`02-after-reload.png`)**: Trigger real browser reload (`F5` / `page.reload()`) and verify newly created/mutated state survives reload from backend/DB rather than vanishing from client memory.
 3. **Boundary, Validation & Rapid-Click Idempotency (`03-boundary-check.png`)**: Test empty/invalid/oversized input and rapid double-click on mutating CTA -> confirm clear error feedback and zero duplicate records.
 4. **Zero Silent Runtime Errors (`logs/browser-console-network.log`)**: Inspect Console `error` / uncaught `pageerror` and Network `>= 400` responses; record exact counts (must be `0` unexpected errors).
 5. **Responsive Desktop & Narrow Viewport (`04-mobile-viewport.png`)**: Capture desktop (`1280x800`) and narrow (`375x812`) viewports verifying zero horizontal overflow, zero sticky-header occlusion, and clickable hit targets.
 
-#### B. Native Desktop / GUI (`cua-driver` CLI/MCP on macOS / Windows / Linux)
-1. **A11y Tree Snapshot & Primary Flow (`01-desktop-flow.png`)**: Launch/attach to the real app, snapshot the accessibility tree, drive real menu/dialog/keyboard actions via element tokens (fall back to pixel coords only when tokens are absent), and capture screenshots.
-2. **Window Resize, Refocus & Disk Readback (`02-desktop-after.png`)**: Resize/reopen window and verify persisted local files/SQLite/preferences on disk match the UI state.
+#### B. Native Desktop / GUI
+`cua-driver` is uninstalled on this Mac. Do not call it. If the surface is a web UI, use ego lite (`ego-browser`). Pure native desktop GUI acceptance is `BLOCKED` unless the user drives the app and supplies screenshots.
 
 #### C. Mobile (`redroid` / `avdslim` / iOS Simulator / DevEco)
 1. **Real Device/Emulator Journey (`01-mobile-flow.png`)**: Drive real taps, scroll, navigation, and form inputs with live screenshots and logcat/crash checks.

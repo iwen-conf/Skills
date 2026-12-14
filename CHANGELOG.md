@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-12-14 — Default AI browser is ego lite (`ego-browser`)
+
+- Host routing (`skills/_shared/host-env.md`, `ui-system.md`, `arc-code` 4.13.1, `arc-audit` 5.7.1): Web browsing, screenshots, logged-in sites, and live Web UI acceptance use **ego lite** (`ego-browser` skill / `ego-browser` CLI). `agent-browser` stays for Electron/CDP attach. `hosts/host_profiles.json` now treats `ego-browser` as an allowed external skill (`~/.local/share/ego/ego-skills`).
+
 ## 2026-12-06 — `arc-idx` Multi-Language Scope-Chain Skeleton, Imports & Local Usage Telemetry
 
 - **Polyglot `Scope > Method` Chains & Key Imports (`tools/arc-idx/skeleton_scope.go`, `skeleton.go`, `skeleton_helpers.go`, `indexer.go`, `tools.go`)**:

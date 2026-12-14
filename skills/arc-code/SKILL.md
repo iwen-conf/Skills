@@ -1,7 +1,7 @@
 ---
 name: arc-code
 metadata:
-  version: 4.13.0
+  version: 4.13.1
 description: "Implement features, root-cause bug repairs, 100x faster optimizations, safe codebase diets (delete half the codebase), refactors, APIs, and Web/mobile/desktop UI inside write_scope via gate.sh & 4-anchor discipline. Triggers: 写代码, 修复报错, 性能优化, 代码瘦身, 删冗余代码, 重构, 前端/Android/鸿蒙/SwiftUI."
 ---
 
@@ -28,4 +28,4 @@ Ship the smallest complete diff wired to the real entry point under **4-anchor c
 
 ## Hard Gate
 
-Run `bash ~/.agents/skills/arc-code/scripts/gate.sh check --task <slug>` (inherits scope/checks; pass `--frozen <contract>` when Wave 0 contracts are locked), `arc update --changed-only`, and `arc index flush --repo .` before handoff or completion. Missing required evidence or zero tests cannot pass; on macOS, Rust compilation evidence must come from the authorized remote build environment. For UI changes, also pass `gate.sh` (`web-ui-a11y`) and verify rendered pages in a real browser across `375 / 768 / 1280` viewports (screenshots, zero horizontal overflow/overlap, and keyboard/interactive states via `agent-browser`, Playwright, or Chrome DevTools MCP). Reconcile requested and preserved behaviors, then report in **plain human Chinese** (colleague-level language, zero AI/bureaucratic jargon) per `../_shared/contract.md` §4 by **business capability (`新增功能` / `删除副作用` / `原有行为 -> 现在行为`) + exact `涉及文件` + runtime gate proof**.
+Run `bash ~/.agents/skills/arc-code/scripts/gate.sh check --task <slug>` (inherits scope/checks; pass `--frozen <contract>` when Wave 0 contracts are locked), `arc update --changed-only`, and `arc index flush --repo .` before handoff or completion. Missing required evidence or zero tests cannot pass; on macOS, Rust compilation evidence must come from the authorized remote build environment. For UI changes, also pass `gate.sh` (`web-ui-a11y`) and verify rendered pages in a real browser across `375 / 768 / 1280` viewports (screenshots, zero horizontal overflow/overlap, and keyboard/interactive states via `ego-browser` / ego lite; in-repo Playwright for scripted E2E). Reconcile requested and preserved behaviors, then report in **plain human Chinese** (colleague-level language, zero AI/bureaucratic jargon) per `../_shared/contract.md` §4 by **business capability (`新增功能` / `删除副作用` / `原有行为 -> 现在行为`) + exact `涉及文件` + runtime gate proof**.

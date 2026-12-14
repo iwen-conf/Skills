@@ -23,7 +23,8 @@
 
 | 入口 | 位置 | 说明 |
 | --- | --- | --- |
-| `agent-browser` | `~/.agents/skills/agent-browser` | 上游桩，内容由 `agent-browser skills get` 按版本下发；core/dogfood/electron/slack/agentcore 不再另装 |
+| `ego-browser` | `~/.local/share/ego/ego-skills`（各宿主 `ego-browser` 软链） | 默认 Web 浏览器：ego lite；用法以 `ego-browser skill` 为准 |
+| `agent-browser` | `~/.agents/skills/agent-browser` | Electron/CDP 附加桩；Web 浏览走 `ego-browser`。内容由 `agent-browser skills get` 按版本下发 |
 | `easyeda-api` | `~/.agents/skills/easyeda-api` | 第三方 |
 | `swiftui-pro` | `~/.agents/skills/swiftui-pro` | 第三方（MIT），插件布局的嵌套旧版已移除 |
 | `lanhu-design` | `~/Documents/Code/Go/lanhu-cli/skills/lanhu-design` | 随 CLI 仓发布 |
