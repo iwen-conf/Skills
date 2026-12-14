@@ -244,12 +244,13 @@ func cmdLintStory(args []string) int {
 	repoDir := fl.String("repo", ".", "repository root for --world-scan")
 	worldScan := fl.Bool("world-scan", false, "verify 100% world_flags binding against repo scan")
 	recursiveWorld := fl.Bool("recursive-world", false, "use multi-hop recursive foreign-key world-scan")
+	maxHops := fl.Int("max-hops", 6, "maximum foreign-key traversal hops when --recursive-world is set")
 	maxErr := fl.Int("max-errors", 5, "maximum fatal errors to display")
 	format := fl.String("format", "json", "output format: json | ai-md")
 	_ = fl.String("db", "", "optional ledger path (ignored)")
 	pos, err := parseInterleavedFlags(fl, args)
 	if err != nil || len(pos) < 1 {
-		fmt.Fprintln(os.Stderr, "usage: arc verify lint-story <story.yaml> [--repo DIR] [--world-scan] [--recursive-world] [--max-errors 5]")
+		fmt.Fprintln(os.Stderr, "usage: arc verify lint-story <story.yaml> [--repo DIR] [--world-scan] [--recursive-world] [--max-hops 6] [--max-errors 5]")
 		return 2
 	}
 	// 2. 加载故事线定义并按需采集仓库耦合扫描结果
@@ -259,8 +260,8 @@ func cmdLintStory(args []string) int {
 		return 1
 	}
 	var scan *WorldScanResult
-	if *worldScan {
-		scan, err = scanWorldFlagsWithOptions(*repoDir, s.FocalEntity, *recursiveWorld, 6)
+	if *worldScan || *recursiveWorld {
+		scan, err = scanWorldFlagsWithOptions(*repoDir, s.FocalEntity, *recursiveWorld, *maxHops)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "arc verify lint-story world-scan: %v\n", err)
 			return 1

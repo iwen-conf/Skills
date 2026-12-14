@@ -63,14 +63,12 @@ func (idx *goRepoASTIndex) resolveGoCallTarget(
 			return idx.resolveTypeMethod(wctx.Fi, "", "", varType, methodName)
 		}
 	case *ast.SelectorExpr:
-		// 2d. 结构体注入字段调用：s.orderUC.PayOrder / s.paymentGateway.Charge
-		if baseIdent, ok := x.X.(*ast.Ident); ok && baseIdent.Name == wctx.RecvVar && wctx.RecvStructKey != "" {
-			if st, ok := idx.Structs[wctx.RecvStructKey]; ok {
-				fieldName := x.Sel.Name
-				if fieldType, ok := st.Fields[fieldName]; ok {
-					return idx.resolveTypeMethod(wctx.Fi, wctx.RecvStructKey, fieldName, fieldType, methodName)
-				}
-			}
+		// 2d. 任意深度结构体字段链调用：s.orderUC.PayOrder / s.repos.Order.UpdateCAS / s.gateways.Notify.Send
+		return idx.resolveSelectorChainMethod(sel, wctx)
+	case *ast.CallExpr:
+		// 2e. 链式方法返回值调用：s.repo.WithTx(tx).UpdateCAS(ctx, id)
+		if retType := idx.inferGoAssignedExprType(x, wctx); retType != "" {
+			return idx.resolveTypeMethod(wctx.Fi, "", "", retType, methodName)
 		}
 	}
 	return "", "", "", nil, false
@@ -473,28 +471,34 @@ func (idx *goRepoASTIndex) mergeConsts(wctx *goWalkContext) map[string]string {
 	return out
 }
 
-// callUsesActiveTx 判断调用是否把当前活跃事务句柄作为接收者或参数传递
+// callUsesActiveTx 判断调用是否把当前活跃事务句柄及其派生变量作为接收者或参数传递（不越过嵌套 FuncLit）
 // 请求体
 // call 调用表达式节点
 // wctx 遍历上下文指针
 // 响应体
 // ok 是否使用当前活跃事务上下文
 func (idx *goRepoASTIndex) callUsesActiveTx(call *ast.CallExpr, wctx *goWalkContext) bool {
-	// 1. 检查接收者与调用实参是否引用 ActiveTxVar
-	if wctx.ActiveTxVar == "" {
+	// 1. 检查调用接收者链与实参是否引用 ActiveTxVar 或 ActiveTxVars 中的事务派生变量
+	if wctx.ActiveTxVar == "" && len(wctx.ActiveTxVars) == 0 {
 		return false
 	}
-	if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
-		if id, ok := sel.X.(*ast.Ident); ok && id.Name == wctx.ActiveTxVar {
-			return true
+	found := false
+	ast.Inspect(call, func(n ast.Node) bool {
+		if found {
+			return false
 		}
-	}
-	for _, arg := range call.Args {
-		if id, ok := arg.(*ast.Ident); ok && id.Name == wctx.ActiveTxVar {
-			return true
+		if _, isFL := n.(*ast.FuncLit); isFL {
+			return false
 		}
-	}
-	return false
+		if id, ok := n.(*ast.Ident); ok {
+			if (wctx.ActiveTxVar != "" && id.Name == wctx.ActiveTxVar) || wctx.ActiveTxVars[id.Name] {
+				found = true
+				return false
+			}
+		}
+		return true
+	})
+	return found
 }
 
 // resolveStructKey 将类型表达式解析为仓内结构体全名（pkgDir.Name）
@@ -504,10 +508,13 @@ func (idx *goRepoASTIndex) callUsesActiveTx(call *ast.CallExpr, wctx *goWalkCont
 // 响应体
 // structKey 命中的结构体全名（未命中为空）
 func (idx *goRepoASTIndex) resolveStructKey(fi *goFileIndex, typeExpr string) string {
-	// 1. 剥离指针前缀并按包别名、同包、全局唯一短名三级查找
+	// 1. 剥离指针前缀并优先命中已规范化全名，再按包别名、同包、全局唯一短名三级查找
 	clean := strings.TrimLeft(strings.TrimSpace(typeExpr), "*")
 	if clean == "" {
 		return ""
+	}
+	if _, ok := idx.Structs[clean]; ok {
+		return clean
 	}
 	if dot := strings.IndexByte(clean, '.'); dot > 0 {
 		alias, name := clean[:dot], clean[dot+1:]
@@ -540,10 +547,13 @@ func (idx *goRepoASTIndex) resolveStructKey(fi *goFileIndex, typeExpr string) st
 // 响应体
 // ifaceKey 命中的接口全名（未命中为空）
 func (idx *goRepoASTIndex) resolveInterfaceKey(fi *goFileIndex, typeExpr string) string {
-	// 1. 按包别名、同包及全局唯一短名三级解析接口全名
+	// 1. 优先命中已规范化全名，再按包别名、同包及全局唯一短名三级解析接口全名
 	clean := strings.TrimLeft(strings.TrimSpace(typeExpr), "*")
 	if clean == "" {
 		return ""
+	}
+	if _, ok := idx.Interfaces[clean]; ok {
+		return clean
 	}
 	if dot := strings.IndexByte(clean, '.'); dot > 0 {
 		alias, name := clean[:dot], clean[dot+1:]

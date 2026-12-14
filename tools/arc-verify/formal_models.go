@@ -314,6 +314,8 @@ type closureCodeBindingsYAML struct {
 	CrossTxSplits map[string]closureSplitBindingYAML `yaml:"cross_tx_splits"`
 	// ResolvedDynamicEdges 人工或运行时轨迹消解的动态派发边映射
 	ResolvedDynamicEdges map[string][]string `yaml:"resolved_dynamic_edges"`
+	// CycleTerminations 业务闭环边 ID 或目标符号到 terminates_by 流转 ID 或活性规则 ID 的显式绑定
+	CycleTerminations map[string]string `yaml:"cycle_terminations"`
 }
 
 // closureWaiverYAML 描述形式化检查或完整性对账闸门的单条显式豁免记录
@@ -374,6 +376,17 @@ type closureModelYAML struct {
 		// Then 结论映射
 		Then map[string][]string `yaml:"then"`
 	} `yaml:"invariants"`
+	// Liveness 强活性约束规则列表（对接 R22 与环路终止对账）
+	Liveness []struct {
+		// ID 活性规则编号
+		ID string `yaml:"id"`
+		// Desc 活性规则说明
+		Desc string `yaml:"desc"`
+		// When 触发条件映射
+		When map[string][]string `yaml:"when"`
+		// LeadsTo 必须到达的目标态映射
+		LeadsTo map[string][]string `yaml:"leads_to"`
+	} `yaml:"liveness"`
 	// Waivers 显式豁免记录列表
 	Waivers []closureWaiverYAML `yaml:"waivers"`
 }

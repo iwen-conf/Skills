@@ -50,6 +50,8 @@ type schemaTableNode struct {
 	VersionCols []string
 	// SoftDeleteCols 软删列名集合
 	SoftDeleteCols []string
+	// AllCols 建表声明的全部业务列名（小写，用于无物理 REFERENCES 时的 *_id 隐式外键推断）
+	AllCols []string
 	// ParentRefs 该表外键指向的父表集合
 	ParentRefs []string
 	// ChildTables 引用该表的子表集合（含级联）
@@ -123,10 +125,41 @@ func buildSchemaFKGraph(absRoot string) (*schemaFKGraph, error) {
 		return nil, err
 	}
 
-	// 2. 基于显式外键及 *_id 命名约定补全反向 ChildTables 邻接表
+	// 2. 基于显式外键及 *_id 命名约定补全隐式 ParentRefs 与反向 ChildTables 邻接表
 	knownBySingular := map[string]string{}
 	for low := range graph.Tables {
 		knownBySingular[singularizeWord(low)] = low
+		knownBySingular[low] = low
+	}
+	singularKeys := make([]string, 0, len(knownBySingular))
+	for sk := range knownBySingular {
+		singularKeys = append(singularKeys, sk)
+	}
+	sort.Slice(singularKeys, func(i, j int) bool {
+		if len(singularKeys[i]) != len(singularKeys[j]) {
+			return len(singularKeys[i]) > len(singularKeys[j])
+		}
+		return singularKeys[i] < singularKeys[j]
+	})
+	for _, node := range graph.Tables {
+		for _, col := range node.AllCols {
+			if !strings.HasSuffix(col, "_id") || col == "id" {
+				continue
+			}
+			stem := strings.TrimSuffix(col, "_id")
+			targetTbl := knownBySingular[stem]
+			if targetTbl == "" {
+				for _, sk := range singularKeys {
+					if strings.HasSuffix(stem, "_"+sk) {
+						targetTbl = knownBySingular[sk]
+						break
+					}
+				}
+			}
+			if targetTbl != "" && targetTbl != node.Table {
+				node.ParentRefs = appendUniqueStr(node.ParentRefs, targetTbl)
+			}
+		}
 	}
 	for _, node := range graph.Tables {
 		for _, parent := range node.ParentRefs {
@@ -138,7 +171,6 @@ func buildSchemaFKGraph(absRoot string) (*schemaFKGraph, error) {
 	for _, node := range graph.Tables {
 		sort.Strings(node.ParentRefs)
 		sort.Strings(node.ChildTables)
-		_ = knownBySingular
 	}
 	return graph, nil
 }
@@ -187,6 +219,7 @@ func parseSQLTablesIntoGraph(lines []string, rel string, ensureTbl func(rawName,
 			case "primary", "foreign", "constraint", "unique", "index", "key", "check":
 				continue
 			}
+			node.AllCols = appendUniqueStr(node.AllCols, col)
 			if reWSStatus.MatchString(col) {
 				node.StatusCols = appendUniqueStr(node.StatusCols, cm[1])
 			}
@@ -241,6 +274,9 @@ func parsePrismaModelsIntoGraph(lines []string, rel string, ensureTbl func(rawNa
 			}
 			col := parts[0]
 			colLow := strings.ToLower(col)
+			if !strings.HasPrefix(colLow, "@") && colLow != "}" {
+				node.AllCols = appendUniqueStr(node.AllCols, camelToSnakeGateToken(col))
+			}
 			if reWSStatus.MatchString(colLow) {
 				node.StatusCols = appendUniqueStr(node.StatusCols, col)
 			}
@@ -715,6 +751,11 @@ func populatePolyglotClosureGraph(absRoot string, graph *closureRepoGraph) error
 
 	// 2. 第二遍：逐个分析 TS/Python 函数体内的事务块、DB 读写、事件派发、调用边与动态未消解边
 	for _, b := range bodies {
+		headerLine := ""
+		if len(b.lines) > 0 {
+			headerLine = b.lines[0]
+		}
+		ctxParams := extractPolyglotCtxParams(headerLine)
 		inTx := false
 		txIndent := -1
 		txBraceDepth := 0
@@ -813,9 +854,10 @@ func populatePolyglotClosureGraph(absRoot string, graph *closureRepoGraph) error
 				}
 				cands := shortToKeys[short]
 				if len(cands) == 1 {
+					propagates := polyglotCallPassesCtxParam(trimmed, rawName, ctxParams)
 					b.meta.Actions = append(b.meta.Actions, closureRawAction{
 						Kind: "call", Line: ln, File: b.meta.File, CallTargetKey: cands[0], CallExpr: rawName,
-						EdgeKind: "SYNC_CALL", UsesTxVar: inTx, TxGroupLocalID: activeGroup,
+						EdgeKind: "SYNC_CALL", UsesTxVar: inTx, PropagatesCtx: propagates, TxGroupLocalID: activeGroup,
 					})
 				} else if len(cands) >= 2 {
 					var syms []string
@@ -838,4 +880,63 @@ func populatePolyglotClosureGraph(absRoot string, graph *closureRepoGraph) error
 		}
 	}
 	return nil
+}
+
+// extractPolyglotCtxParams 从 TS/Python 函数签名中识别事务或上下文形参名（tx/session/ctx/conn/trx）
+// 请求体
+// headerLine 函数声明首行文本
+// 响应体
+// params 识别出的事务/上下文形参集合
+func extractPolyglotCtxParams(headerLine string) map[string]bool {
+	// 1. 提取括号内形参列表并保留常见事务/会话/上下文变量名
+	out := map[string]bool{}
+	openIdx := strings.IndexByte(headerLine, '(')
+	closeIdx := strings.LastIndexByte(headerLine, ')')
+	if openIdx < 0 || closeIdx <= openIdx {
+		return out
+	}
+	for _, seg := range strings.Split(headerLine[openIdx+1:closeIdx], ",") {
+		p := strings.TrimSpace(seg)
+		if colon := strings.IndexByte(p, ':'); colon >= 0 {
+			p = strings.TrimSpace(p[:colon])
+		}
+		if eq := strings.IndexByte(p, '='); eq >= 0 {
+			p = strings.TrimSpace(p[:eq])
+		}
+		p = strings.TrimPrefix(p, "...")
+		low := strings.ToLower(p)
+		switch low {
+		case "tx", "trx", "session", "ctx", "conn", "tx_session", "db_session", "txctx":
+			out[p] = true
+		}
+	}
+	return out
+}
+
+// polyglotCallPassesCtxParam 判断 TS/Python 调用实参是否透传了已知事务/上下文形参
+// 请求体
+// line 源码行文本
+// callName 被调函数名
+// ctxParams 当前函数的事务/上下文形参集合
+// 响应体
+// ok 透传返回 true
+func polyglotCallPassesCtxParam(line, callName string, ctxParams map[string]bool) bool {
+	// 1. 定位被调函数参数片段并按标识符词元匹配事务形参
+	if len(ctxParams) == 0 {
+		return false
+	}
+	pos := strings.Index(line, callName+"(")
+	if pos < 0 {
+		return false
+	}
+	rest := line[pos+len(callName)+1:]
+	if end := strings.IndexByte(rest, ')'); end >= 0 {
+		rest = rest[:end]
+	}
+	for _, tok := range reGateIdentTok.FindAllString(rest, -1) {
+		if ctxParams[tok] {
+			return true
+		}
+	}
+	return false
 }

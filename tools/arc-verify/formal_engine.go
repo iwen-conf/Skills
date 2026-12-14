@@ -109,7 +109,13 @@ func runFormalCheck(opts FormalCheckOptions) (*FormalCheckReport, error) {
 		toolPref = "auto"
 	}
 	for _, specPath := range specs {
-		res := executeSingleFormalSpec(absRoot, specPath, toolPref, artDir, timeoutSec)
+		// 先探测显式传入或同目录配对的 <stem>.api-closure.* 清单，透传给 check_closure.py 与零遗漏闸门
+		manifestPath, mErr := findCompanionAPIClosureManifest(absRoot, specPath, opts.APIClosurePath)
+		effectiveManifest := ""
+		if mErr == nil {
+			effectiveManifest = manifestPath
+		}
+		res := executeSingleFormalSpec(absRoot, specPath, toolPref, artDir, effectiveManifest, timeoutSec)
 		rep.Results = append(rep.Results, res)
 		switch Verdict(res.Verdict) {
 		case VerdictPass:
@@ -119,8 +125,6 @@ func runFormalCheck(opts FormalCheckOptions) (*FormalCheckReport, error) {
 		default:
 			rep.BlockedCount++
 		}
-		// 若显式传入 --api-closure 或同目录存在配对 <stem>.api-closure.* 清单，则自动执行零遗漏对账闸门
-		manifestPath, mErr := findCompanionAPIClosureManifest(absRoot, specPath, opts.APIClosurePath)
 		if mErr != nil {
 			rep.Results = append(rep.Results, FormalSpecResult{
 				SpecPath:            res.SpecPath + "#closure-gate",
@@ -293,10 +297,11 @@ func findCompanionAPIClosureManifest(absRoot, specPath, explicitManifest string)
 // specPath 规格绝对路径
 // toolPref 指定引擎偏好（auto | tlc | apalache | quint | closure）
 // artDir 产物目录路径
+// manifestPath 配对或显式传入的 API 闭包清单路径（可为空）
 // timeoutSec 执行超时秒数
 // 响应体
 // res 单规格形式化检查收据
-func executeSingleFormalSpec(absRoot, specPath, toolPref, artDir string, timeoutSec int) FormalSpecResult {
+func executeSingleFormalSpec(absRoot, specPath, toolPref, artDir, manifestPath string, timeoutSec int) FormalSpecResult {
 	// 1. 计算相对路径与规格内容SHA256指纹
 	relPath := specPath
 	if r, err := filepath.Rel(absRoot, specPath); err == nil {
@@ -310,7 +315,7 @@ func executeSingleFormalSpec(absRoot, specPath, toolPref, artDir string, timeout
 	low := strings.ToLower(specPath)
 	switch {
 	case strings.HasSuffix(low, ".closure.yaml") || strings.HasSuffix(low, ".closure.yml"):
-		return runClosureFormalSpec(absRoot, relPath, specPath, specSHA, artDir, timeoutSec)
+		return runClosureFormalSpec(absRoot, relPath, specPath, specSHA, artDir, manifestPath, timeoutSec)
 	case strings.HasSuffix(low, ".qnt"):
 		return runQuintFormalSpec(absRoot, relPath, specPath, specSHA, artDir, timeoutSec)
 	case strings.HasSuffix(low, ".tla"):
@@ -327,17 +332,18 @@ func executeSingleFormalSpec(absRoot, specPath, toolPref, artDir string, timeout
 	}
 }
 
-// runClosureFormalSpec 调用增强版 check_closure.py 执行 R1-R22 静态与状态空间模型检查
+// runClosureFormalSpec 调用增强版 check_closure.py 执行 R1-R23 静态与状态空间模型检查
 // 请求体
 // absRoot 仓库根目录
 // relPath 规格相对路径
 // specPath 规格绝对路径
 // specSHA 规格SHA256指纹
 // artDir 产物目录路径（隔离报告与状态文件避免污染工作树）
+// manifestPath 配对或显式传入的 API 闭包清单路径（非空时透传 --api-closure）
 // timeoutSec 执行超时秒数
 // 响应体
 // res 业务闭环模型检查收据
-func runClosureFormalSpec(absRoot, relPath, specPath, specSHA, artDir string, timeoutSec int) FormalSpecResult {
+func runClosureFormalSpec(absRoot, relPath, specPath, specSHA, artDir, manifestPath string, timeoutSec int) FormalSpecResult {
 	// 1. 定位 check_closure.py 脚本（优先当前仓库，其次全局 ~/.agents/skills）
 	res := FormalSpecResult{
 		SpecPath:   relPath,
@@ -365,11 +371,16 @@ func runClosureFormalSpec(absRoot, relPath, specPath, specSHA, artDir string, ti
 	baseTag := sanitizeNS(filepath.Base(specPath))
 	reportOut := filepath.Join(artDir, baseTag+"-report.md")
 	statusOut := filepath.Join(artDir, baseTag+"-status.json")
-	res.Command = fmt.Sprintf("python3 %s check --json --report %s --status %s %s", scriptPath, reportOut, statusOut, specPath)
+	cmdArgs := []string{scriptPath, "check", "--json", "--report", reportOut, "--status", statusOut}
+	if strings.TrimSpace(manifestPath) != "" {
+		cmdArgs = append(cmdArgs, "--api-closure", manifestPath)
+	}
+	cmdArgs = append(cmdArgs, specPath)
+	res.Command = "python3 " + strings.Join(cmdArgs, " ")
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutSec)*time.Second)
 	defer cancel()
 	t0 := time.Now()
-	cmd := exec.CommandContext(ctx, pyBin, scriptPath, "check", "--json", "--report", reportOut, "--status", statusOut, specPath)
+	cmd := exec.CommandContext(ctx, pyBin, cmdArgs...)
 	cmd.Dir = absRoot
 	outBytes, runErr := cmd.CombinedOutput()
 	res.DurationMS = time.Since(t0).Milliseconds()

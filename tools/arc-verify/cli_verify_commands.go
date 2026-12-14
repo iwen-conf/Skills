@@ -79,11 +79,13 @@ func cmdCompletion(args []string) int {
 	fl := flag.NewFlagSet("completion", flag.ContinueOnError)
 	repoDir := fl.String("repo", ".", "repository root")
 	worldScan := fl.Bool("world-scan", false, "verify world_flag binding against repo scan")
+	recursiveWorld := fl.Bool("recursive-world", false, "use multi-hop recursive foreign-key world-scan")
+	maxHops := fl.Int("max-hops", 6, "maximum foreign-key traversal hops when --recursive-world is set")
 	dbPath := fl.String("db", defaultVerifyDB, "ledger database path")
 	format := fl.String("format", "json", "output format: json | ai-md")
 	pos, err := parseInterleavedFlags(fl, args)
 	if err != nil || len(pos) < 1 {
-		fmt.Fprintln(os.Stderr, "usage: arc verify completion <story.yaml> [--world-scan] [--db PATH]")
+		fmt.Fprintln(os.Stderr, "usage: arc verify completion <story.yaml> [--repo DIR] [--world-scan] [--recursive-world] [--max-hops 6] [--db PATH] [--format json|ai-md]")
 		return 2
 	}
 	visited := map[string]bool{}
@@ -104,8 +106,8 @@ func cmdCompletion(args []string) int {
 	}
 	defer ledger.Close()
 	var scan *WorldScanResult
-	if *worldScan {
-		scan, err = scanWorldFlags(*repoDir, s.FocalEntity)
+	if *worldScan || *recursiveWorld {
+		scan, err = scanWorldFlagsWithOptions(*repoDir, s.FocalEntity, *recursiveWorld, *maxHops)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "arc verify completion world-scan: %v\n", err)
 			return 1

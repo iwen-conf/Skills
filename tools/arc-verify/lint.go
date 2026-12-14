@@ -68,22 +68,33 @@ func lintStory(s *Storyline, worldScan *WorldScanResult, maxErrors int) *LintRep
 
 	// 1. World flag completeness check against reverse entity scan (when provided).
 	if worldScan != nil && len(worldScan.Candidates) > 0 {
-		boundSources := map[string]bool{}
+		boundExact := map[string]bool{}
+		boundTables := map[string]bool{}
 		for k, v := range s.WorldFlags {
-			boundSources[strings.ToLower(strings.TrimSpace(k))] = true
-			boundSources[strings.ToLower(strings.TrimSpace(v))] = true
-			if dot := strings.IndexByte(v, '.'); dot > 0 {
-				boundSources[strings.ToLower(strings.TrimSpace(v[:dot]))] = true
+			kLow := strings.ToLower(strings.TrimSpace(k))
+			vLow := strings.ToLower(strings.TrimSpace(v))
+			if kLow != "" {
+				boundExact[kLow] = true
+			}
+			if vLow != "" {
+				boundExact[vLow] = true
+				if dot := strings.IndexByte(vLow, '.'); dot > 0 {
+					boundTables[strings.TrimSpace(vLow[:dot])] = true
+				} else {
+					boundTables[vLow] = true
+				}
 			}
 		}
 		for _, cand := range worldScan.Candidates {
-			srcLow := strings.ToLower(cand.Source)
-			flagLow := strings.ToLower(cand.Flag)
+			srcLow := strings.ToLower(strings.TrimSpace(cand.Source))
+			flagLow := strings.ToLower(strings.TrimSpace(cand.Flag))
 			tblLow := srcLow
 			if dot := strings.IndexByte(srcLow, '.'); dot > 0 {
 				tblLow = srcLow[:dot]
 			}
-			if !boundSources[flagLow] && !boundSources[srcLow] && !boundSources[tblLow] {
+			covered := boundExact[flagLow] || boundExact[srcLow] ||
+				(isPureFKCountSource(srcLow, cand.Kind) && boundTables[tblLow])
+			if !covered {
 				addErr("UNBOUND_WORLD_FLAG", cand.Source,
 					fmt.Sprintf("coupled entity %q (%s:%d, %s) is missing from world_flags", cand.Source, cand.File, cand.Line, cand.Kind))
 			}

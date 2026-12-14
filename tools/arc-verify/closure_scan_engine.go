@@ -237,7 +237,21 @@ func scanAPIClosure(opts APIClosureScanOptions) (*APIClosureManifest, error) {
 					if act.DBAccess.Table != "" && !strings.HasPrefix(act.DBAccess.Table, "lock:") && !strings.HasPrefix(act.DBAccess.Table, "quota:") {
 						directTables = appendUniqueStr(directTables, act.DBAccess.Table)
 					}
-					if localTxID != "" {
+					if localTxID != "" && (act.EscapedOuterCtx || act.ExplicitNewTx) {
+						if isMutatingDBOp(act.DBAccess.Operation) {
+							splitSeq++
+							manifest.CrossTxSplits = append(manifest.CrossTxSplits, CrossTxSplitPoint{
+								SplitID:          fmt.Sprintf("SPLIT-%02d", splitSeq),
+								Kind:             "CROSS_TX_CALL",
+								FromNodeID:       nodeID,
+								FromTxScopeID:    localTxID,
+								ToTarget:         act.DBAccess.Table + "." + act.DBAccess.Operation,
+								File:             act.File,
+								Line:             act.Line,
+								FormalObligation: "R20_CONCURRENCY_OR_R21_MID_CASCADE_CRASH",
+							})
+						}
+					} else if localTxID != "" {
 						if ts := txScopeMap[localTxID]; ts != nil {
 							ts.TouchedTables = appendUniqueStr(ts.TouchedTables, act.DBAccess.Table)
 						}
@@ -326,17 +340,36 @@ func scanAPIClosure(opts APIClosureScanOptions) (*APIClosureManifest, error) {
 				case "call":
 					childTxID := ""
 					childBoundary := "NONE"
+					escapedTx := false
 					if act.ExplicitNewTx {
 						childBoundary = "CROSS_TX"
-					} else if localTxID != "" && act.UsesTxVar {
+						escapedTx = localTxID != ""
+					} else if localTxID != "" && (act.UsesTxVar || act.PropagatesCtx) {
 						childTxID = localTxID
 						childBoundary = "ATOMIC_MEMBER"
+					} else if localTxID != "" {
+						childBoundary = "CROSS_TX"
+						escapedTx = true
 					} else if lastCommittedTxID != "" {
 						childBoundary = "POST_COMMIT_SIDE_EFFECT"
 					}
+					beforeExpand := len(entryClosure.OrderedChain)
 					childID := expand(act.CallTargetKey, nodeID, nonEmpty(act.EdgeKind, "SYNC_CALL"), childTxID, childBoundary, depth+1)
 					if childID != "" {
 						entryClosure.OrderedChain[idxPos].Children = appendUniqueStr(entryClosure.OrderedChain[idxPos].Children, childID)
+					}
+					if escapedTx && (act.ExplicitNewTx || act.EscapedOuterCtx || expandedSubtreeHasSideEffects(entryClosure.OrderedChain[beforeExpand:], graph.Funcs[act.CallTargetKey])) {
+						splitSeq++
+						manifest.CrossTxSplits = append(manifest.CrossTxSplits, CrossTxSplitPoint{
+							SplitID:          fmt.Sprintf("SPLIT-%02d", splitSeq),
+							Kind:             "CROSS_TX_CALL",
+							FromNodeID:       nodeID,
+							FromTxScopeID:    localTxID,
+							ToTarget:         act.CallExpr,
+							File:             act.File,
+							Line:             act.Line,
+							FormalObligation: "R20_CONCURRENCY_OR_R21_MID_CASCADE_CRASH",
+						})
 					}
 				}
 			}
@@ -706,4 +739,31 @@ func renderAPIClosureMarkdown(m *APIClosureManifest) string {
 		b.WriteString("\n")
 	}
 	return b.String()
+}
+
+// expandedSubtreeHasSideEffects 判断逃逸事务的子调用树是否包含 DB 读写、事件派发或有状态业务层操作
+// 请求体
+// nodes 本次子调用展开出的节点切片
+// targetMeta 被调函数元数据指针（可为 nil）
+// 响应体
+// ok 包含有状态副作用返回 true
+func expandedSubtreeHasSideEffects(nodes []BusinessClosureNode, targetMeta *closureFuncMeta) bool {
+	// 1. 扫描展开节点上的数据库访问、领域事件派发与分层标记
+	for _, n := range nodes {
+		if len(n.DBAccesses) > 0 || len(n.EmittedEvents) > 0 {
+			return true
+		}
+		switch n.Layer {
+		case "repository", "gateway":
+			return true
+		}
+	}
+	if targetMeta != nil {
+		for _, act := range targetMeta.Actions {
+			if act.Kind == "db_access" || act.Kind == "event_emit" || act.Kind == "external_rpc" || act.Kind == "async_spawn" {
+				return true
+			}
+		}
+	}
+	return false
 }

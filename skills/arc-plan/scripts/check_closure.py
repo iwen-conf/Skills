@@ -90,7 +90,7 @@ def as_map(x):
 
 
 class Finding:
-    def __init__(self, rule, level, target, msg, trace=""):
+    def __init__(self, rule, level, target, msg, trace="", aliases=()):
         self.rule, self.level, self.target, self.msg, self.trace = (
             rule,
             level,
@@ -98,6 +98,7 @@ class Finding:
             msg,
             trace,
         )
+        self.aliases = tuple(aliases or ())
         self.waived, self.reason = False, ""
 
     def to_dict(self):
@@ -678,6 +679,21 @@ def static_checks(m, add):
             if n not in created and e.created and e.created["event"] in emitted0:
                 created.add(n)
                 changed = True
+
+    def _all_emits_of_trans(t):
+        out = list(t.emits) + list(t.post_commit_emits)
+        tx_scopes = getattr(m, "tx_scopes", {}) or {}
+        if t.tx_scope and t.tx_scope in tx_scopes:
+            for pev in tx_scopes[t.tx_scope].get("post_commit_emits", []):
+                if pev not in out:
+                    out.append(pev)
+        for sc in tx_scopes.values():
+            if t.id in (sc.get("atomic_transitions") or []):
+                for pev in sc.get("post_commit_emits", []):
+                    if pev not in out:
+                        out.append(pev)
+        return out
+
     covered = set()
     for sc in m.scen.values():
         emitted, cur = set(emitted0), {}
@@ -707,9 +723,7 @@ def static_checks(m, add):
                     f"第{k + 1}步 {t.id}：{t.ent} 上一步已到「{cur[t.ent]}」，本步却从「{t.frm}」出发——步骤衔接断裂",
                 )
             cur[t.ent] = t.to
-            emitted |= set(t.emits) | set(t.post_commit_emits)
-            if t.tx_scope and t.tx_scope in getattr(m, "tx_scopes", {}):
-                emitted |= set(m.tx_scopes[t.tx_scope].get("post_commit_emits", []))
+            emitted |= set(_all_emits_of_trans(t))
         if sc.entity in ents:
             pe = ents[sc.entity]
             if sc.entity not in cur:
@@ -751,17 +765,19 @@ def static_checks(m, add):
                 sc.name,
                 "场景没有关联任何需求(req)——为什么存在这个场景？",
             )
-    # R13（静态）：internal 事件自动联动成环
+    # R13（静态）：internal 事件自动联动（含 post_commit_emits / tx_scopes.post_commit_emits）成环
     g = collections.defaultdict(set)
     carriers = collections.defaultdict(list)
     for e in ents.values():
         for t in e.trans:
             if m.src.get(t.ev) == "internal":
-                for x in t.emits:
+                for x in _all_emits_of_trans(t):
                     g[t.ev].add(x)
                     carriers[(t.ev, x)].append(t)
         if e.created and m.src.get(e.created["event"]) == "internal":
-            for x in e.created["emits"]:
+            for x in list(e.created["emits"]) + list(
+                e.created.get("post_commit_emits", [])
+            ):
                 g[e.created["event"]].add(x)
     index, low, onst, st, sccs, counter = {}, {}, set(), [], [], [0]
 
@@ -796,7 +812,7 @@ def static_checks(m, add):
                 t
                 for e in ents.values()
                 for t in e.trans
-                if t.ev in cs and any(x in cs for x in t.emits)
+                if t.ev in cs and any(x in cs for x in _all_emits_of_trans(t))
             ]
             if not any(t.term_by for t in ts):
                 add(
@@ -892,6 +908,17 @@ def static_checks(m, add):
             "model_options",
             "已声明 post_commit_emits 跨事务提交后事件，必须开启 model_options.simulate_crash_mid_cascade 或 interleave_internal 以验证半途崩溃与交错安全",
         )
+    atomic_bundles, _ = closure_formal._collect_atomic_tx_bundles(m)
+    for bundle_name, b_trs in atomic_bundles:
+        _, var_conflicts = closure_formal.compile_atomic_bundle_var_updates(
+            b_trs,
+            "tla",
+            list(m.ents),
+            list(m.resources),
+            list(getattr(m, "vars", {})),
+        )
+        for vn, err_msg in var_conflicts:
+            add("R23", "ERROR", f"tx_scopes.{bundle_name}.{vn}", err_msg)
     return cons, prod
 
 
@@ -1060,12 +1087,35 @@ def model_check(m, add, max_states):
             cur_est[ei] = tr.to
             cur_bal = b2
             cur_v = v2
+            env = env_of(tuple(cur_est), cur_bal, cur_v)
             all_emits.extend(tr.emits)
             all_emits.extend(tr.post_commit_emits)
         for pev in sc_spec.get("post_commit_emits", []):
             if pev not in all_emits:
                 all_emits.append(pev)
         return [(tuple(cur_est), cur_bal, cur_v, all_emits)]
+
+    def consume_atomic_internal(est, bal, vtuple, sc_name, ev):
+        """在内部事件级联或异步队列消费时，按同一 TxManager 原子域整体提交或整体回滚。"""
+        outs = step_atomic_tx(est, bal, vtuple, sc_name, ev)
+        if outs:
+            return outs
+        for tr in atomic_groups.get((sc_name, ev), ()):
+            cur_s = est[idx[tr.ent]]
+            if (
+                cur_s is not None
+                and not ents[tr.ent].by_se.get((cur_s, ev))
+                and (cur_s, ev) not in ign[tr.ent]
+                and m.src.get(ev) != "actor"
+            ):
+                record(
+                    ("R17", tr.ent, cur_s, ev),
+                    "R17",
+                    "ERROR",
+                    f"{tr.ent}.{cur_s}+{ev}",
+                    f"原子事务事件「{ev}」（{m.src.get(ev)}）到达时，{tr.ent} 在状态 {cur_s} 既未处理流转也未声明 ignores",
+                )
+        return [(est, bal, vtuple, [])]
 
     def filter_effective_tasks(est, pending_q, extra_tasks):
         """过滤对已创建实体属于纯 ignored 空操作的重复异步任务，避免幂等重放造成无意义队列膨胀。"""
@@ -1147,6 +1197,19 @@ def model_check(m, add, max_states):
         if depth > MAX_CASCADE:
             raise CascadeOverflow()
         (ev, n), rest = tasks[0], tasks[1:]
+        sc_name = atomic_member_lookup.get((n, ev))
+        if sc_name and len(atomic_groups.get((sc_name, ev), ())) >= 2:
+            atomic_ents = {tr.ent for tr in atomic_groups[(sc_name, ev)]}
+            filtered_rest = tuple(
+                (tev, tn) for (tev, tn) in rest if not (tev == ev and tn in atomic_ents)
+            )
+            for est2, bal2, v2, emitted in consume_atomic_internal(
+                est, bal, vtuple, sc_name, ev
+            ):
+                yield from cascade(
+                    est2, bal2, v2, filtered_rest + tasks_for(emitted), depth + 1
+                )
+            return
         for est2, bal2, v2, emitted in step_single(est, bal, vtuple, ev, n):
             yield from cascade(est2, bal2, v2, rest + tasks_for(emitted), depth + 1)
 
@@ -1232,7 +1295,41 @@ def model_check(m, add, max_states):
         if async_mode:
             pending = g[3]
             # 1. Dispatch any pending internal task non-deterministically (out-of-order interleaving).
+            # 若内部事件触发同一 TxManager 多实体原子事务域，则将同域成员折叠为不可分割的单步原子提交/回滚
+            seen_atomic_pending = set()
             for pi, (pev, pn) in enumerate(pending):
+                sc_name = atomic_member_lookup.get((pn, pev))
+                if sc_name and len(atomic_groups.get((sc_name, pev), ())) >= 2:
+                    if (sc_name, pev) in seen_atomic_pending:
+                        continue
+                    seen_atomic_pending.add((sc_name, pev))
+                    atomic_ents = {tr.ent for tr in atomic_groups[(sc_name, pev)]}
+                    consumed_ents = set()
+                    rest_list = []
+                    for qev, qn in pending:
+                        if qev == pev and qn in atomic_ents and qn not in consumed_ents:
+                            consumed_ents.add(qn)
+                            continue
+                        rest_list.append((qev, qn))
+                    rest_q = tuple(rest_list)
+                    ctx["g"], ctx["ev"] = g, f"async_tx:{sc_name}({pev})"
+                    for est2, bal2, v2, emitted in consume_atomic_internal(
+                        g[0], g[1], g[2], sc_name, pev
+                    ):
+                        nxt_q = filter_effective_tasks(est2, rest_q, tasks_for(emitted))
+                        if len(nxt_q) > MAX_CASCADE:
+                            record(
+                                ("R21", pev),
+                                "R21",
+                                "ERROR",
+                                pev,
+                                f"异步交错队列超过 {MAX_CASCADE} 条未消费内部事件，存在消息风暴/级联溢出",
+                            )
+                            continue
+                        enqueue(
+                            g, (est2, bal2, v2, nxt_q), f"async_tx:{sc_name}({pev})"
+                        )
+                    continue
                 rest_q = pending[:pi] + pending[pi + 1 :]
                 ctx["g"], ctx["ev"] = g, f"async:{pev}->{pn}"
                 for est2, bal2, v2, emitted in step_single(g[0], g[1], g[2], pev, pn):
@@ -1378,8 +1475,8 @@ def model_check(m, add, max_states):
 def run_checks(spec, max_states, api_closure_manifest=None):
     findings = []
 
-    def add(rule, level, target, msg, trace=""):
-        findings.append(Finding(rule, level, target, msg, trace))
+    def add(rule, level, target, msg, trace="", aliases=()):
+        findings.append(Finding(rule, level, target, msg, trace, aliases=aliases))
 
     m = build_model(spec, add)
     stats = None
@@ -1402,15 +1499,31 @@ def run_checks(spec, max_states, api_closure_manifest=None):
         else:
             stats = model_check(m, add, max_states)
     used = set()
+
+    def _waiver_matches(w, f):
+        w_rule = S(w.get("rule")) or ""
+        w_target = S(w.get("target")) or ""
+        w_reason = (S(w.get("reason")) or "").strip()
+        if not w_reason:
+            return False
+        rule_ok = w_rule == f.rule or (
+            f.rule == "R23" and w_rule in CLOSURE_GATE_WAIVER_RULES
+        )
+        if not rule_ok:
+            return False
+        if w_target == f.target:
+            return True
+        wt_norm = closure_formal._norm_tok(w_target)
+        if not wt_norm:
+            return False
+        candidates = (f.target, *getattr(f, "aliases", ()))
+        return any(wt_norm == closure_formal._norm_tok(c) for c in candidates if c)
+
     for f in findings:
         if f.rule == "R6":
             continue
         for w in m.waivers:
-            if (
-                S(w.get("rule")) == f.rule
-                and S(w.get("target")) == f.target
-                and (S(w.get("reason")) or "").strip()
-            ):
+            if _waiver_matches(w, f):
                 f.waived, f.reason = True, S(w.get("reason"))
                 used.add((S(w.get("rule")), S(w.get("target"))))
     for w in m.waivers:

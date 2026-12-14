@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import ast
 import collections
+import copy
+import json
 import re
 from typing import Any
 
@@ -613,6 +615,21 @@ def _singular(word: str) -> str:
     return word
 
 
+def _table_variants(raw: Any) -> set[str]:
+    clean = re.sub(r"^(?:lock|quota):", "", str(raw or "").strip().lower())
+    norm = _norm_tok(clean)
+    if not norm:
+        return set()
+    sing = _singular(norm)
+    out = {norm, sing, f"{sing}s", f"{sing}es"}
+    if norm.endswith("s") and len(norm) > 2 and not norm.endswith("ss"):
+        trim_s = norm[:-1]
+        out.update({trim_s, f"{trim_s}s"})
+    if sing.endswith("y") and len(sing) > 1:
+        out.add(f"{sing[:-1]}ies")
+    return {x for x in out if x}
+
+
 def check_api_closure_parity(m: Any, manifest: Any, add: Any) -> None:
     """Validate that mutating leaves, cross-tx splits, and unresolved edges from *.api-closure.yaml are modeled or waived."""
     if not isinstance(manifest, dict):
@@ -620,53 +637,43 @@ def check_api_closure_parity(m: Any, manifest: Any, add: Any) -> None:
         return
     entity_tokens: set[str] = set()
     for name in getattr(m, "ents", {}):
-        n = _norm_tok(name)
-        entity_tokens.update({n, _singular(n), _singular(n) + "s"})
+        entity_tokens.update(_table_variants(name))
     for name in getattr(m, "vars", {}):
-        entity_tokens.add(_norm_tok(name))
+        entity_tokens.update(_table_variants(name))
     for name in getattr(m, "resources", {}):
-        entity_tokens.add(_norm_tok(name))
+        entity_tokens.update(_table_variants(name))
+    for sc in (getattr(m, "tx_scopes", {}) or {}).values():
+        if isinstance(sc, dict):
+            for tbl in sc.get("tables") or []:
+                entity_tokens.update(_table_variants(tbl))
     bindings = getattr(m, "code_bindings", {}) or {}
     bound_ents = bindings.get("entities") or {}
     if isinstance(bound_ents, dict):
         for en, eb in bound_ents.items():
-            entity_tokens.add(_norm_tok(en))
+            entity_tokens.update(_table_variants(en))
             if isinstance(eb, dict) and eb.get("table"):
-                tb = _norm_tok(eb["table"])
-                entity_tokens.update({tb, _singular(tb), _singular(tb) + "s"})
+                entity_tokens.update(_table_variants(eb["table"]))
     bound_leaves = {_norm_tok(x) for x in (bindings.get("leaf_nodes") or [])}
     bound_dyn = {
         _norm_tok(k)
         for k, v in (bindings.get("resolved_dynamic_edges") or {}).items()
         if v
     }
-    waived_targets = {
-        _norm_tok(w.get("target"))
-        for w in getattr(m, "waivers", [])
-        if isinstance(w, dict) and str(w.get("reason") or "").strip()
-    }
 
     def covers_table(table: str) -> bool:
-        clean = re.sub(r"^(?:lock|quota):", "", str(table or "").strip().lower())
-        toks = {_norm_tok(clean), _norm_tok(_singular(clean))}
-        for tk in toks:
-            if not tk:
-                continue
-            if tk in entity_tokens or any(
-                tk in ek or (len(ek) >= 4 and ek in tk) for ek in entity_tokens
-            ):
-                return True
-        return False
+        return any(tk in entity_tokens for tk in _table_variants(table))
+
+    def _emit_r23(target: str, msg: str, aliases: tuple[str, ...]) -> None:
+        try:
+            add("R23", "ERROR", target, msg, "", aliases=aliases)
+        except TypeError:
+            add("R23", "ERROR", target, msg)
 
     for leaf in manifest.get("leaf_nodes") or []:
         if not isinstance(leaf, dict) or not leaf.get("mutating"):
             continue
         nid = str(leaf.get("node_id") or "")
         sym = str(leaf.get("symbol") or "")
-        if _norm_tok(nid) in waived_targets or _norm_tok(sym) in waived_targets:
-            continue
-        if _norm_tok(nid) in bound_leaves or _norm_tok(sym) in bound_leaves:
-            continue
         effects = leaf.get("state_effects") or []
         uncovered = [
             str(e.get("table") or "")
@@ -676,45 +683,54 @@ def check_api_closure_parity(m: Any, manifest: Any, add: Any) -> None:
             and not covers_table(str(e.get("table") or ""))
         ]
         if uncovered:
-            add(
-                "R23",
-                "ERROR",
+            aliases = tuple(x for x in (nid, sym, *uncovered) if x)
+            _emit_r23(
                 f"leaf:{nid or sym}",
                 f"API 闭包变更叶子「{sym}」涉及表 {', '.join(uncovered)} 未在 .closure.yaml 建模或豁免",
+                aliases,
             )
+            continue
+        if _norm_tok(nid) in bound_leaves or _norm_tok(sym) in bound_leaves:
+            continue
 
-    splits = [
-        sp
-        for sp in (manifest.get("cross_tx_splits") or [])
-        if isinstance(sp, dict)
-        and _norm_tok(sp.get("split_id")) not in waived_targets
-        and _norm_tok(sp.get("to_target")) not in waived_targets
+    raw_splits = [
+        sp for sp in (manifest.get("cross_tx_splits") or []) if isinstance(sp, dict)
     ]
-    if splits and not getattr(m, "model_options", {}).get("simulate_crash_mid_cascade"):
-        add(
-            "R23",
-            "ERROR",
-            "model_options.simulate_crash_mid_cascade",
-            f"API 闭包存在 {len(splits)} 处跨事务/提交后切分点，但 .closure.yaml 未开启 simulate_crash_mid_cascade: true",
-        )
+    if raw_splits and not getattr(m, "model_options", {}).get(
+        "simulate_crash_mid_cascade"
+    ):
+        for sp in raw_splits:
+            sp_id = str(sp.get("split_id") or "")
+            to_tgt = str(sp.get("to_target") or "")
+            aliases = tuple(
+                x
+                for x in (
+                    sp_id,
+                    to_tgt,
+                    "model_options.simulate_crash_mid_cascade",
+                    "simulate_crash_mid_cascade",
+                    "R21_CRASH_MODE",
+                )
+                if x
+            )
+            _emit_r23(
+                f"split:{sp_id or to_tgt or 'cross_tx'}",
+                f"API 闭包存在跨事务/提交后切分点「{sp_id or to_tgt}」，但 .closure.yaml 未开启 simulate_crash_mid_cascade: true",
+                aliases,
+            )
 
     for ue in manifest.get("unresolved_edges") or []:
         if not isinstance(ue, dict):
             continue
         eid = str(ue.get("edge_id") or "")
         cexpr = str(ue.get("call_expr") or "")
-        if (
-            _norm_tok(eid) in waived_targets
-            or _norm_tok(cexpr) in waived_targets
-            or _norm_tok(eid) in bound_dyn
-            or _norm_tok(cexpr) in bound_dyn
-        ):
+        if _norm_tok(eid) in bound_dyn or _norm_tok(cexpr) in bound_dyn:
             continue
-        add(
-            "R23",
-            "ERROR",
+        aliases = tuple(x for x in (eid, cexpr) if x)
+        _emit_r23(
             f"dynamic:{eid or cexpr}",
             f"API 闭包存在未消解动态派发边「{cexpr}」，需在 code_bindings.resolved_dynamic_edges 绑定或写明豁免理由",
+            aliases,
         )
 
 
@@ -753,10 +769,305 @@ def _format_var_effect_quint(vn: str, raw: Any) -> str | None:
     return None
 
 
+def _compile_ast_node(
+    tree: ast.AST,
+    target: str,
+    ent_names: list[str],
+    res_names: list[str],
+    var_names: list[str],
+) -> str | None:
+    """Compile a validated safe AST node into a TLA+ or Quint expression."""
+    ent_set = set(ent_names)
+    res_set = set(res_names)
+    var_set = set(var_names)
+    is_tla = target == "tla"
+    and_op = " /\\ " if is_tla else " and "
+    or_op = " \\/ " if is_tla else " or "
+
+    def _c(node: ast.AST) -> str:
+        if isinstance(node, ast.Expression):
+            return _c(node.body)
+        if isinstance(node, ast.Constant):
+            val = node.value
+            if isinstance(val, bool):
+                if is_tla:
+                    return "TRUE" if val else "FALSE"
+                return "true" if val else "false"
+            if isinstance(val, int):
+                return str(val)
+            if isinstance(val, str):
+                return json.dumps(val)
+            if val is None:
+                return '"NONE"'
+            raise ValueError(f"unsupported constant {type(val).__name__}")
+        if isinstance(node, ast.Name):
+            if node.id == "True":
+                return "TRUE" if is_tla else "true"
+            if node.id == "False":
+                return "FALSE" if is_tla else "false"
+            if node.id == "None":
+                return '"NONE"'
+            if node.id in ent_set:
+                return f"st_{node.id}"
+            if node.id in res_set:
+                return f"res_{node.id}"
+            if node.id in var_set:
+                return node.id
+            raise ValueError(f"unknown identifier {node.id}")
+        if isinstance(node, ast.UnaryOp):
+            operand = _c(node.operand)
+            if isinstance(node.op, ast.Not):
+                return f"~({operand})" if is_tla else f"not({operand})"
+            if isinstance(node.op, ast.USub):
+                return f"-({operand})"
+            if isinstance(node.op, ast.UAdd):
+                return operand
+            raise ValueError(f"unsupported unary op {type(node.op).__name__}")
+        if isinstance(node, ast.BoolOp):
+            joiner = and_op if isinstance(node.op, ast.And) else or_op
+            parts = [
+                f"({_c(v)})" if isinstance(v, ast.BoolOp) else _c(v)
+                for v in node.values
+            ]
+            return joiner.join(parts)
+        if isinstance(node, ast.BinOp):
+            left = _c(node.left)
+            right = _c(node.right)
+            if isinstance(node.op, ast.Add):
+                return f"({left} + {right})"
+            if isinstance(node.op, ast.Sub):
+                return f"({left} - {right})"
+            if isinstance(node.op, ast.Mult):
+                return f"({left} * {right})"
+            if isinstance(node.op, ast.FloorDiv):
+                div_op = "\\div" if is_tla else "/"
+                return f"({left} {div_op} {right})"
+            if isinstance(node.op, ast.Mod):
+                return f"({left} % {right})"
+            raise ValueError(f"unsupported binop {type(node.op).__name__}")
+        if isinstance(node, ast.Compare):
+            parts = []
+            left_node = node.left
+            for cmp_op, comp in zip(node.ops, node.comparators):
+                l_str = _c(left_node)
+                if isinstance(cmp_op, (ast.In, ast.NotIn)):
+                    if not isinstance(comp, (ast.List, ast.Tuple, ast.Set)):
+                        raise ValueError("membership RHS must be collection literal")
+                    elts = ", ".join(_c(el) for el in comp.elts)
+                    if is_tla:
+                        sym = "\\in" if isinstance(cmp_op, ast.In) else "\\notin"
+                        parts.append(f"{l_str} {sym} {{{elts}}}")
+                    else:
+                        expr = f"Set({elts}).contains({l_str})"
+                        parts.append(
+                            expr if isinstance(cmp_op, ast.In) else f"not({expr})"
+                        )
+                else:
+                    r_str = _c(comp)
+                    if isinstance(cmp_op, ast.Eq):
+                        sym = "=" if is_tla else "=="
+                    elif isinstance(cmp_op, ast.NotEq):
+                        sym = "/=" if is_tla else "!="
+                    elif isinstance(cmp_op, ast.Lt):
+                        sym = "<"
+                    elif isinstance(cmp_op, ast.LtE):
+                        sym = "<="
+                    elif isinstance(cmp_op, ast.Gt):
+                        sym = ">"
+                    elif isinstance(cmp_op, ast.GtE):
+                        sym = ">="
+                    else:
+                        raise ValueError(f"unsupported compare {type(cmp_op).__name__}")
+                    parts.append(f"{l_str} {sym} {r_str}")
+                left_node = comp
+            return and_op.join(parts)
+        raise ValueError(f"unsupported AST node {type(node).__name__}")
+
+    try:
+        return _c(tree)
+    except ValueError:
+        return None
+
+
+def _compile_guard_expr(
+    guard_str: str,
+    target: str,
+    ent_names: list[str],
+    res_names: list[str],
+    var_names: list[str],
+) -> str | None:
+    """Compile a parse_safe_expr guard AST into a TLA+ or Quint boolean precondition."""
+    tree = parse_safe_expr(guard_str)
+    if tree is None:
+        return None
+    known = set(ent_names) | set(res_names) | set(var_names)
+    ids = expr_identifiers(tree)
+    if not ids or not ids.issubset(known):
+        return None
+    return _compile_ast_node(tree, target, ent_names, res_names, var_names)
+
+
+def _substitute_ast_vars(node: ast.AST, sym_env: dict[str, ast.AST]) -> ast.AST:
+    """Substitute variable Name nodes using pre-accumulated symbolic AST expressions."""
+    if not sym_env:
+        return copy.deepcopy(node)
+
+    class _Subst(ast.NodeTransformer):
+        def visit_Name(self, n: ast.Name) -> ast.AST:
+            if n.id in sym_env:
+                return copy.deepcopy(sym_env[n.id])
+            return n
+
+    return _Subst().visit(copy.deepcopy(node))
+
+
+_UNSET_CONST = object()
+
+
+def compile_atomic_bundle_var_updates(
+    trs: list[Any],
+    target: str,
+    ent_names: list[str],
+    res_names: list[str],
+    var_names: list[str],
+) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+    """Compose multi-transition variable effects in one atomic bundle into at most one assignment per variable."""
+    var_set = set(var_names)
+    known = set(ent_names) | set(res_names) | var_set
+    sym_env: dict[str, ast.AST] = {}
+    pure_deltas: dict[str, int] = {}
+    is_pure_delta: dict[str, bool] = {}
+    update_count: dict[str, int] = collections.defaultdict(int)
+    last_const: dict[str, Any] = {}
+    order: list[str] = []
+    conflicts: list[tuple[str, str]] = []
+    conflict_vars: set[str] = set()
+
+    for tr in trs:
+        for vn, raw_eff in (tr.effects or {}).items():
+            if vn not in var_set or vn in conflict_vars:
+                continue
+            if vn not in order:
+                order.append(vn)
+            kind = ""
+            delta_val = 0
+            ast_node: ast.AST | None = None
+            if isinstance(raw_eff, bool):
+                kind = "const"
+                ast_node = ast.Constant(value=raw_eff)
+            elif isinstance(raw_eff, int):
+                kind = "const"
+                ast_node = ast.Constant(value=raw_eff)
+            else:
+                s = str(raw_eff).strip()
+                if re.fullmatch(r"[+-]\d+", s):
+                    kind = "delta"
+                    delta_val = int(s)
+                    bin_op: ast.operator = ast.Add() if delta_val >= 0 else ast.Sub()
+                    ast_node = ast.BinOp(
+                        left=ast.Name(id=vn, ctx=ast.Load()),
+                        op=bin_op,
+                        right=ast.Constant(value=abs(delta_val)),
+                    )
+                else:
+                    m_eq = re.fullmatch(r"=\s*(-?\d+)", s)
+                    if m_eq:
+                        kind = "const"
+                        ast_node = ast.Constant(value=int(m_eq.group(1)))
+                    elif s.lower() in ("true", "false"):
+                        kind = "const"
+                        ast_node = ast.Constant(value=(s.lower() == "true"))
+                    else:
+                        tree = parse_safe_expr(s)
+                        if tree is None:
+                            conflicts.append(
+                                (
+                                    vn,
+                                    f"同一原子事务内变量「{vn}」的效果表达式 {raw_eff!r} 无法静态合并为单一 TLA+/Quint 赋值",
+                                )
+                            )
+                            conflict_vars.add(vn)
+                            continue
+                        ids = expr_identifiers(tree)
+                        if not ids.issubset(known):
+                            conflicts.append(
+                                (
+                                    vn,
+                                    f"同一原子事务内变量「{vn}」的效果表达式 {raw_eff!r} 引用了未声明符号 {sorted(ids - known)}",
+                                )
+                            )
+                            conflict_vars.add(vn)
+                            continue
+                        kind = "expr" if vn in ids else "overwrite_expr"
+                        ast_node = tree.body
+
+            if update_count[vn] >= 1 and kind in ("const", "overwrite_expr"):
+                same_const = (
+                    kind == "const"
+                    and isinstance(ast_node, ast.Constant)
+                    and last_const.get(vn, _UNSET_CONST) is not _UNSET_CONST
+                    and type(last_const[vn]) is type(ast_node.value)
+                    and last_const[vn] == ast_node.value
+                )
+                if not same_const:
+                    conflicts.append(
+                        (
+                            vn,
+                            f"同一原子事务内多条流转对变量「{vn}」存在冲突覆盖赋值（{tr.id} 的 {raw_eff!r} 覆盖前序修改）",
+                        )
+                    )
+                    conflict_vars.add(vn)
+                    continue
+
+            assert ast_node is not None
+            substituted = _substitute_ast_vars(ast_node, sym_env)
+            sym_env[vn] = substituted
+            update_count[vn] += 1
+            if kind == "delta" and is_pure_delta.get(vn, True):
+                pure_deltas[vn] = pure_deltas.get(vn, 0) + delta_val
+                is_pure_delta[vn] = True
+                last_const[vn] = _UNSET_CONST
+            else:
+                is_pure_delta[vn] = False
+                last_const[vn] = (
+                    ast_node.value
+                    if kind == "const" and isinstance(ast_node, ast.Constant)
+                    else _UNSET_CONST
+                )
+
+    updates: list[tuple[str, str]] = []
+    for vn in order:
+        if vn in conflict_vars or update_count[vn] == 0:
+            continue
+        if is_pure_delta.get(vn, False):
+            d = pure_deltas.get(vn, 0)
+            if d > 0:
+                updates.append((vn, f"{vn}' = {vn} + {d}"))
+            elif d < 0:
+                updates.append((vn, f"{vn}' = {vn} - {-d}"))
+            else:
+                updates.append((vn, f"{vn}' = {vn}"))
+        else:
+            compiled = _compile_ast_node(
+                sym_env[vn], target, ent_names, res_names, var_names
+            )
+            if compiled is None:
+                conflicts.append(
+                    (
+                        vn,
+                        f"同一原子事务内变量「{vn}」合并后的 AST 无法编译为 {target} 赋值表达式",
+                    )
+                )
+                continue
+            updates.append((vn, f"{vn}' = {compiled}"))
+    return updates, conflicts
+
+
 def _collect_atomic_tx_bundles(m: Any) -> tuple[list[tuple[str, list[Any]]], set[str]]:
     bundles: list[tuple[str, list[Any]]] = []
     consumed_tids: set[str] = set()
     tid_map = getattr(m, "tid", {}) or {}
+    ent_order = {name: i for i, name in enumerate(getattr(m, "ents", {}))}
     for sc_name, sc in (getattr(m, "tx_scopes", {}) or {}).items():
         by_ev: dict[str, list[Any]] = collections.defaultdict(list)
         for atid in sc.get("atomic_transitions") or []:
@@ -765,6 +1076,7 @@ def _collect_atomic_tx_bundles(m: Any) -> tuple[list[tuple[str, list[Any]]], set
                 by_ev[tr.ev].append(tr)
         for ev, trs in by_ev.items():
             if len(trs) >= 2:
+                trs.sort(key=lambda t: ent_order.get(t.ent, 0))
                 bundles.append((f"{sc_name}_{ev}", trs))
                 for tr in trs:
                     consumed_tids.add(tr.id)
@@ -815,18 +1127,24 @@ def export_tla(m: Any) -> str:
         lines.append(f"{act} ==")
         for tr in trs:
             lines.append(f'  /\\ st_{tr.ent} = "{tr.frm}"')
+            if tr.guard:
+                g_tla = _compile_guard_expr(
+                    tr.guard, "tla", ent_names, res_names, var_names
+                )
+                if g_tla:
+                    lines.append(f"  /\\ {g_tla}")
             lines.append(f'  /\\ st_{tr.ent}\' = "{tr.to}"')
             touched.add(f"st_{tr.ent}")
             for r in tr.acq:
                 res_delta[r] += 1
             for r in tr.rel:
                 res_delta[r] -= 1
-            for vn, raw_eff in (tr.effects or {}).items():
-                if vn in var_names:
-                    stmt = _format_var_effect_tla(vn, raw_eff)
-                    if stmt:
-                        lines.append(f"  /\\ {stmt}")
-                        touched.add(vn)
+        var_updates, _ = compile_atomic_bundle_var_updates(
+            trs, "tla", ent_names, res_names, var_names
+        )
+        for vn, stmt in var_updates:
+            lines.append(f"  /\\ {stmt}")
+            touched.add(vn)
         for r, delta in res_delta.items():
             if delta > 0:
                 lines.append(f"  /\\ res_{r}' = res_{r} + {delta}")
@@ -857,9 +1175,9 @@ def export_tla(m: Any) -> str:
                 touched.add(f"res_{r}")
             for vn, raw_eff in (e.created.get("effects") or {}).items():
                 if vn in var_names:
-                    stmt = _format_var_effect_tla(vn, raw_eff)
-                    if stmt:
-                        lines.append(f"  /\\ {stmt}")
+                    eff_stmt = _format_var_effect_tla(vn, raw_eff)
+                    if eff_stmt:
+                        lines.append(f"  /\\ {eff_stmt}")
                         touched.add(vn)
             unchanged = [v for v in all_vars if v not in touched]
             if unchanged:
@@ -873,6 +1191,12 @@ def export_tla(m: Any) -> str:
             touched = {f"st_{e.name}"}
             lines.append(f"{act} ==")
             lines.append(f'  /\\ st_{e.name} = "{t.frm}"')
+            if t.guard:
+                g_tla = _compile_guard_expr(
+                    t.guard, "tla", ent_names, res_names, var_names
+                )
+                if g_tla:
+                    lines.append(f"  /\\ {g_tla}")
             lines.append(f'  /\\ st_{e.name}\' = "{t.to}"')
             for r in t.acq:
                 lines.append(f"  /\\ res_{r}' = res_{r} + 1")
@@ -882,9 +1206,9 @@ def export_tla(m: Any) -> str:
                 touched.add(f"res_{r}")
             for vn, raw_eff in (t.effects or {}).items():
                 if vn in var_names:
-                    stmt = _format_var_effect_tla(vn, raw_eff)
-                    if stmt:
-                        lines.append(f"  /\\ {stmt}")
+                    eff_stmt = _format_var_effect_tla(vn, raw_eff)
+                    if eff_stmt:
+                        lines.append(f"  /\\ {eff_stmt}")
                         touched.add(vn)
             unchanged = [v for v in all_vars if v not in touched]
             if unchanged:
@@ -955,18 +1279,24 @@ def export_quint(m: Any) -> str:
         res_delta: dict[str, int] = collections.defaultdict(int)
         for tr in trs:
             stmts.append(f'    st_{tr.ent} == "{tr.frm}"')
+            if tr.guard:
+                g_qnt = _compile_guard_expr(
+                    tr.guard, "quint", ent_names, res_names, list(var_specs)
+                )
+                if g_qnt:
+                    stmts.append(f"    {g_qnt}")
             stmts.append(f'    st_{tr.ent}\' = "{tr.to}"')
             touched.add(f"st_{tr.ent}")
             for r in tr.acq:
                 res_delta[r] += 1
             for r in tr.rel:
                 res_delta[r] -= 1
-            for vn, raw_eff in (tr.effects or {}).items():
-                if vn in var_specs:
-                    stmt = _format_var_effect_quint(vn, raw_eff)
-                    if stmt:
-                        stmts.append(f"    {stmt}")
-                        touched.add(vn)
+        var_updates, _ = compile_atomic_bundle_var_updates(
+            trs, "quint", ent_names, res_names, list(var_specs)
+        )
+        for vn, stmt in var_updates:
+            stmts.append(f"    {stmt}")
+            touched.add(vn)
         for r, delta in res_delta.items():
             if delta > 0:
                 stmts.append(f"    res_{r}' = res_{r} + {delta}")
@@ -997,9 +1327,9 @@ def export_quint(m: Any) -> str:
                 touched.add(f"res_{r}")
             for vn, raw_eff in (e.created.get("effects") or {}).items():
                 if vn in var_specs:
-                    stmt = _format_var_effect_quint(vn, raw_eff)
-                    if stmt:
-                        stmts.append(f"    {stmt}")
+                    eff_stmt = _format_var_effect_quint(vn, raw_eff)
+                    if eff_stmt:
+                        stmts.append(f"    {eff_stmt}")
                         touched.add(vn)
             for uv in all_vars:
                 if uv not in touched:
@@ -1012,7 +1342,14 @@ def export_quint(m: Any) -> str:
                 continue
             an = f"step_{t.id.lower()}"
             act_names.append(an)
-            stmts = [f'    st_{e.name} == "{t.frm}"', f'    st_{e.name}\' = "{t.to}"']
+            stmts = [f'    st_{e.name} == "{t.frm}"']
+            if t.guard:
+                g_qnt = _compile_guard_expr(
+                    t.guard, "quint", ent_names, res_names, list(var_specs)
+                )
+                if g_qnt:
+                    stmts.append(f"    {g_qnt}")
+            stmts.append(f'    st_{e.name}\' = "{t.to}"')
             touched = {f"st_{e.name}"}
             for r in t.acq:
                 stmts.append(f"    res_{r}' = res_{r} + 1")
@@ -1023,9 +1360,9 @@ def export_quint(m: Any) -> str:
                 touched.add(f"res_{r}")
             for vn, raw_eff in (t.effects or {}).items():
                 if vn in var_specs:
-                    stmt = _format_var_effect_quint(vn, raw_eff)
-                    if stmt:
-                        stmts.append(f"    {stmt}")
+                    eff_stmt = _format_var_effect_quint(vn, raw_eff)
+                    if eff_stmt:
+                        stmts.append(f"    {eff_stmt}")
                         touched.add(vn)
             for uv in all_vars:
                 if uv not in touched:
