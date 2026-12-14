@@ -61,8 +61,10 @@ RULES = {
     "R20": "竞态点有裁决策略",
     "R21": "并发与异步交错安全",
     "R22": "强活性与防活锁收敛",
+    "R23": "事务原子域与跨事务切分合法",
     "W": "豁免有效性",
 }
+CLOSURE_GATE_WAIVER_RULES = {"G1", "G2", "G3", "G4", "G5", "G6", "CLOSURE_GATE"}
 VALID_SOURCES = {"actor", "external", "timer", "internal"}
 ROOT_SOURCES = {"actor", "external", "timer"}  # 可在任意时刻由外部到来的事件
 VALID_ACTOR_KINDS = {"human", "system", "external"}
@@ -123,6 +125,8 @@ class Trans:
         self.rel = [S(x) for x in as_list(d.get("releases"))]
         self.effects = as_map(d.get("effects"))
         self.term_by = (S(d.get("terminates_by")) or "").strip()
+        self.tx_scope = (S(d.get("tx_scope")) or "").strip()
+        self.post_commit_emits = [S(x) for x in as_list(d.get("post_commit_emits"))]
 
 
 class Ent:
@@ -169,6 +173,10 @@ def build_model(spec, add):
         for k, v in as_map(spec.get("variables")).items()
     }
     m.model_options = as_map(spec.get("model_options"))
+    m.raw_tx_scopes = {
+        S(k): as_map(v) for k, v in as_map(spec.get("tx_scopes")).items()
+    }
+    m.code_bindings = as_map(spec.get("code_bindings"))
     m.reqs = {S(k): v for k, v in as_map(spec.get("requirements")).items()}
     m.waivers = [as_map(w) for w in as_list(spec.get("waivers"))]
     m.ents = collections.OrderedDict()
@@ -314,6 +322,14 @@ def build_model(spec, add):
             for x in t.emits:
                 if x not in m.events:
                     add("R6", "ERROR", t.id, f"emits 引用了未定义事件「{x}」")
+            for x in t.post_commit_emits:
+                if x not in m.events:
+                    add(
+                        "R6",
+                        "ERROR",
+                        t.id,
+                        f"post_commit_emits 引用了未定义事件「{x}」",
+                    )
             for x in t.acq + t.rel:
                 if x not in m.resources:
                     add("R6", "ERROR", t.id, f"引用了未定义资源「{x}」")
@@ -352,6 +368,48 @@ def build_model(spec, add):
 
     tid = {t.id: t for e in m.ents.values() for t in e.trans}
     m.tid = tid
+    m.tx_scopes = collections.OrderedDict()
+    for sc_name, sc_raw in m.raw_tx_scopes.items():
+        m.tx_scopes[sc_name] = {
+            "manager": S(sc_raw.get("manager")) or "TxManager",
+            "atomic_transitions": [
+                S(x) for x in as_list(sc_raw.get("atomic_transitions"))
+            ],
+            "tables": [S(x) for x in as_list(sc_raw.get("tables"))],
+            "rollback_on": [S(x) for x in as_list(sc_raw.get("rollback_on"))],
+            "post_commit_emits": [
+                S(x) for x in as_list(sc_raw.get("post_commit_emits"))
+            ],
+        }
+    for t in tid.values():
+        if t.tx_scope:
+            sc = m.tx_scopes.setdefault(
+                t.tx_scope,
+                {
+                    "manager": "TxManager",
+                    "atomic_transitions": [],
+                    "tables": [],
+                    "rollback_on": [],
+                    "post_commit_emits": [],
+                },
+            )
+            if t.id not in sc["atomic_transitions"]:
+                sc["atomic_transitions"].append(t.id)
+            for pev in t.post_commit_emits:
+                if pev not in sc["post_commit_emits"]:
+                    sc["post_commit_emits"].append(pev)
+    for sc_name, sc in m.tx_scopes.items():
+        for atid in sc["atomic_transitions"]:
+            if atid in tid and not tid[atid].tx_scope:
+                tid[atid].tx_scope = sc_name
+        for pev in sc["post_commit_emits"]:
+            if pev not in m.events:
+                add(
+                    "R6",
+                    "ERROR",
+                    f"tx_scopes.{sc_name}",
+                    f"post_commit_emits 引用了未定义事件「{pev}」",
+                )
 
     for sname, sd in as_map(spec.get("scenarios")).items():
         sname, sd = S(sname), as_map(sd)
@@ -519,12 +577,15 @@ def static_checks(m, add):
     for e in ents.values():
         for t in e.trans:
             cons[t.ev].append(t.id)
-            for x in t.emits:
+            for x in t.emits + t.post_commit_emits:
                 prod[x].append(t.id)
         if e.created:
             cons[e.created["event"]].append(f"{e.name}.created_by")
             for x in e.created["emits"]:
                 prod[x].append(f"{e.name}.created_by")
+    for sc_name, sc in getattr(m, "tx_scopes", {}).items():
+        for x in sc.get("post_commit_emits", []):
+            prod[x].append(f"tx_scopes.{sc_name}")
     for ev, d in m.events.items():
         sinks = as_list(d.get("sinks"))
         if not cons[ev] and not sinks:
@@ -646,7 +707,9 @@ def static_checks(m, add):
                     f"第{k + 1}步 {t.id}：{t.ent} 上一步已到「{cur[t.ent]}」，本步却从「{t.frm}」出发——步骤衔接断裂",
                 )
             cur[t.ent] = t.to
-            emitted |= set(t.emits)
+            emitted |= set(t.emits) | set(t.post_commit_emits)
+            if t.tx_scope and t.tx_scope in getattr(m, "tx_scopes", {}):
+                emitted |= set(m.tx_scopes[t.tx_scope].get("post_commit_emits", []))
         if sc.entity in ents:
             pe = ents[sc.entity]
             if sc.entity not in cur:
@@ -778,6 +841,57 @@ def static_checks(m, add):
                     f"{e.name}.{s}",
                     f"竞态点：{'、'.join(sorted(roots))} 都可能在此状态同时到来，需在 race_policy 写明谁优先、败者如何处理",
                 )
+    # R23：事务原子域与跨事务/提交后切分合法性校验
+    has_post_commit = False
+    for sc_name, sc in getattr(m, "tx_scopes", {}).items():
+        atids = sc.get("atomic_transitions") or []
+        by_ev_ent = collections.defaultdict(set)
+        sources_in_scope = set()
+        for atid in atids:
+            if atid not in m.tid:
+                add(
+                    "R23",
+                    "ERROR",
+                    f"tx_scopes.{sc_name}",
+                    f"atomic_transitions 引用了不存在的流转「{atid}」",
+                )
+                continue
+            tr = m.tid[atid]
+            ev_src = m.src.get(tr.ev)
+            if ev_src:
+                sources_in_scope.add(ev_src)
+            if tr.ent in by_ev_ent[tr.ev]:
+                add(
+                    "R23",
+                    "ERROR",
+                    f"tx_scopes.{sc_name}",
+                    f"同一事务域在事件「{tr.ev}」下重复声明了同一实体「{tr.ent}」的多条原子流转",
+                )
+            by_ev_ent[tr.ev].add(tr.ent)
+        if "timer" in sources_in_scope and (
+            "actor" in sources_in_scope or "external" in sources_in_scope
+        ):
+            add(
+                "R23",
+                "ERROR",
+                f"tx_scopes.{sc_name}",
+                "单个数据库原子事务域不应同时混入 actor/external 实时请求与 timer 定时等待流转",
+            )
+        if sc.get("post_commit_emits"):
+            has_post_commit = True
+    for t in m.tid.values():
+        if t.post_commit_emits:
+            has_post_commit = True
+    if has_post_commit and not (
+        m.model_options.get("interleave_internal")
+        or m.model_options.get("simulate_crash_mid_cascade")
+    ):
+        add(
+            "R23",
+            "ERROR",
+            "model_options",
+            "已声明 post_commit_emits 跨事务提交后事件，必须开启 model_options.simulate_crash_mid_cascade 或 interleave_internal 以验证半途崩溃与交错安全",
+        )
     return cons, prod
 
 
@@ -896,6 +1010,79 @@ def model_check(m, add, max_states):
             )
         return evaluable + prose
 
+    # 预构建原子事务作用域索引：(tx_scope_name, event) -> [Trans]（按实体声明顺序）
+    atomic_groups = collections.defaultdict(list)
+    atomic_member_lookup = {}
+    for sc_name, sc in getattr(m, "tx_scopes", {}).items():
+        for atid in sc.get("atomic_transitions", []):
+            tr = m.tid.get(atid)
+            if tr is not None:
+                atomic_groups[(sc_name, tr.ev)].append(tr)
+                atomic_member_lookup[(tr.ent, tr.ev)] = sc_name
+    for key_pair, trs_list in atomic_groups.items():
+        trs_list.sort(key=lambda t: idx[t.ent])
+
+    def step_atomic_tx(est, bal, vtuple, sc_name, ev):
+        """将同一 TxManager 原子域内的多实体流转折叠为单个不可分割的原子跃迁，消除虚假中途崩溃态。"""
+        members = atomic_groups.get((sc_name, ev), [])
+        if len(members) < 2:
+            return None
+        cur_est = list(est)
+        cur_bal = bal
+        cur_v = vtuple
+        env = env_of(est, bal, vtuple)
+        all_emits = []
+        sc_spec = m.tx_scopes.get(sc_name, {})
+        for tr in members:
+            ei = idx[tr.ent]
+            if cur_est[ei] != tr.frm:
+                return []
+            if tr.guard:
+                gv = closure_formal.eval_guard(tr.guard, env, known_symbols)
+                if gv is False:
+                    return []
+        for tr in members:
+            ei = idx[tr.ent]
+            b2 = apply_res(cur_bal, tr.acq, tr.rel, f"{sc_name}:{tr.id}")
+            if b2 is None:
+                return []
+            v2 = closure_formal.apply_var_effects(
+                cur_v,
+                var_names,
+                var_specs,
+                tr.effects,
+                env,
+                f"{sc_name}:{tr.id}",
+                record,
+            )
+            if v2 is None:
+                return []
+            cur_est[ei] = tr.to
+            cur_bal = b2
+            cur_v = v2
+            all_emits.extend(tr.emits)
+            all_emits.extend(tr.post_commit_emits)
+        for pev in sc_spec.get("post_commit_emits", []):
+            if pev not in all_emits:
+                all_emits.append(pev)
+        return [(tuple(cur_est), cur_bal, cur_v, all_emits)]
+
+    def filter_effective_tasks(est, pending_q, extra_tasks):
+        """过滤对已创建实体属于纯 ignored 空操作的重复异步任务，避免幂等重放造成无意义队列膨胀。"""
+        out = list(pending_q)
+        for tev, tn in extra_tasks:
+            cur_s = est[idx[tn]]
+            if (
+                cur_s is not None
+                and not ents[tn].by_se.get((cur_s, tev))
+                and (cur_s, tev) in ign[tn]
+            ):
+                continue
+            if (tev, tn) in out:
+                continue
+            out.append((tev, tn))
+        return tuple(out)
+
     def step_single(est, bal, vtuple, ev, n):
         i, e = idx[n], ents[n]
         cur = est[i]
@@ -932,7 +1119,14 @@ def model_check(m, add, max_states):
                 )
                 if v2 is None:
                     continue
-                out.append((est[:i] + (t.to,) + est[i + 1 :], b2, v2, t.emits))
+                out.append(
+                    (
+                        est[:i] + (t.to,) + est[i + 1 :],
+                        b2,
+                        v2,
+                        t.emits + t.post_commit_emits,
+                    )
+                )
             return out
         if m.src.get(ev) != "actor" and (cur, ev) not in ign[n]:
             dup = e.created and e.created["event"] == ev
@@ -1064,9 +1258,39 @@ def model_check(m, add, max_states):
                 first_tasks = tasks_for([ev])
                 if not first_tasks:
                     continue
+                # 若该事件存在多实体原子事务域，则将该域内全部成员折叠为单个不可分割原子步
+                handled_atomic = False
+                for sc_name, sc_ev in list(atomic_groups):
+                    if sc_ev == ev and len(atomic_groups[(sc_name, ev)]) >= 2:
+                        handled_atomic = True
+                        atomic_ents = {tr.ent for tr in atomic_groups[(sc_name, ev)]}
+                        rest_same = tuple(
+                            (tev, tn)
+                            for (tev, tn) in first_tasks
+                            if tn not in atomic_ents
+                        )
+                        outs = step_atomic_tx(g[0], g[1], g[2], sc_name, ev) or []
+                        for est2, bal2, v2, emitted in outs:
+                            nxt_q = filter_effective_tasks(
+                                est2, pending, rest_same + tasks_for(emitted)
+                            )
+                            if len(nxt_q) > MAX_CASCADE:
+                                record(
+                                    ("R21", ev),
+                                    "R21",
+                                    "ERROR",
+                                    ev,
+                                    f"并发事件「{ev}」交错导致待处理队列超过 {MAX_CASCADE}",
+                                )
+                                continue
+                            enqueue(g, (est2, bal2, v2, nxt_q), f"tx:{sc_name}({ev})")
+                if handled_atomic:
+                    continue
                 (tev, tn), more_same = first_tasks[0], first_tasks[1:]
                 for est2, bal2, v2, emitted in step_single(g[0], g[1], g[2], tev, tn):
-                    nxt_q = pending + more_same + tasks_for(emitted)
+                    nxt_q = filter_effective_tasks(
+                        est2, pending, more_same + tasks_for(emitted)
+                    )
                     if len(nxt_q) > MAX_CASCADE:
                         record(
                             ("R21", ev),
@@ -1151,7 +1375,7 @@ def model_check(m, add, max_states):
 
 
 # ----------------------------------------------------------------- 汇总
-def run_checks(spec, max_states):
+def run_checks(spec, max_states, api_closure_manifest=None):
     findings = []
 
     def add(rule, level, target, msg, trace=""):
@@ -1161,6 +1385,8 @@ def run_checks(spec, max_states):
     stats = None
     if not m.fatal:
         static_checks(m, add)
+        if api_closure_manifest is not None:
+            closure_formal.check_api_closure_parity(m, api_closure_manifest, add)
         blockers = [
             f
             for f in findings
@@ -1188,7 +1414,10 @@ def run_checks(spec, max_states):
                 f.waived, f.reason = True, S(w.get("reason"))
                 used.add((S(w.get("rule")), S(w.get("target"))))
     for w in m.waivers:
-        k = (S(w.get("rule")), S(w.get("target")))
+        rule_name = S(w.get("rule"))
+        if rule_name in CLOSURE_GATE_WAIVER_RULES:
+            continue
+        k = (rule_name, S(w.get("target")))
         if k not in used and (S(w.get("reason")) or "").strip():
             add(
                 "W",
@@ -1373,6 +1602,10 @@ def main(argv=None):
     ap.add_argument(
         "--status", help="状态文件路径（默认与 spec 同目录 .closure-status.json）"
     )
+    ap.add_argument(
+        "--api-closure",
+        help="可选 API 递归闭包清单路径（*.api-closure.yaml|.json），用于对账并在 gate 锁定指纹",
+    )
     ap.add_argument("--out", help="export-* 命令的输出文件路径（省略则打印到 stdout）")
     ap.add_argument("--max-states", type=int, default=300000)
     ap.add_argument(
@@ -1399,6 +1632,13 @@ def main(argv=None):
     except Exception as ex:  # noqa
         print(f"[closure] 无法读取 spec：{ex}", file=sys.stderr)
         return 2
+    api_manifest, api_sha = None, ""
+    if a.api_closure:
+        try:
+            api_manifest, api_sha = load_spec(a.api_closure)
+        except Exception as ex:
+            print(f"[closure] 无法读取 api-closure 清单：{ex}", file=sys.stderr)
+            return 2
     if a.cmd == "gate":
         try:
             with open(status_path, encoding="utf-8") as status_file:
@@ -1416,6 +1656,17 @@ def main(argv=None):
             return 1
         if st.get("spec_sha256") != sha:
             print("⛔ 闸门关闭：spec 在上次检查后被修改过，必须重新检查。禁止写代码。")
+            return 1
+        recorded_api_sha = st.get("api_closure_sha256") or ""
+        if api_sha and recorded_api_sha != api_sha:
+            print(
+                "⛔ 闸门关闭：API 业务闭包清单已变更或未纳入上次 check，必须带 --api-closure 重新检查。"
+            )
+            return 1
+        if recorded_api_sha and not api_sha:
+            print(
+                "⛔ 闸门关闭：该模型上次带 --api-closure 检查，gate 时必须传入同一 --api-closure 清单校验指纹。"
+            )
             return 1
         if st.get("passed") is not True or not strict_passed(
             st.get("summary"), st.get("stats")
@@ -1448,30 +1699,35 @@ def main(argv=None):
         else:
             print(rendered, end="")
         return 0
-    m, findings, stats = run_checks(spec, a.max_states)
+    m, findings, stats = run_checks(
+        spec, a.max_states, api_closure_manifest=api_manifest
+    )
     summ = summarize(findings)
     passed = strict_passed(summ, stats)
     report_path = a.report or os.path.join(d, "04-closure-report.md")
     with open(report_path, "w", encoding="utf-8") as f:
         f.write(render_report(m, findings, stats, summ, passed, sha, a.spec))
+    status_payload = {
+        "status_version": STATUS_VERSION,
+        "passed": passed,
+        "spec_sha256": sha,
+        "checker_sha256": checker_sha,
+        "check_options": {
+            "max_states": a.max_states,
+            "allow_warn": a.allow_warn,
+        },
+        "summary": summ,
+        "stats": stats,
+        "checked_at": datetime.datetime.now().isoformat(timespec="seconds"),
+        "findings": [
+            x.to_dict() for x in findings if not x.waived and x.level != "INFO"
+        ],
+    }
+    if api_sha:
+        status_payload["api_closure_sha256"] = api_sha
     with open(status_path, "w", encoding="utf-8") as f:
         json.dump(
-            {
-                "status_version": STATUS_VERSION,
-                "passed": passed,
-                "spec_sha256": sha,
-                "checker_sha256": checker_sha,
-                "check_options": {
-                    "max_states": a.max_states,
-                    "allow_warn": a.allow_warn,
-                },
-                "summary": summ,
-                "stats": stats,
-                "checked_at": datetime.datetime.now().isoformat(timespec="seconds"),
-                "findings": [
-                    x.to_dict() for x in findings if not x.waived and x.level != "INFO"
-                ],
-            },
+            status_payload,
             f,
             ensure_ascii=False,
             indent=2,

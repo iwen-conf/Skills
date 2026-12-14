@@ -13,9 +13,10 @@ Before writing any test case, build a complete surface map so zero modules or ro
 2. **Role x Permission x Tenant Matrix**:
    - Extract real roles/principals from auth middleware and schema enums (e.g., anonymous, normal user, frozen/disabled user, tenant A vs tenant B, operator/admin, external webhook caller).
    - Every mutating business flow must test **cross-tenant / horizontal IDOR rejection** and **disabled/unprivileged role rejection** alongside the authorized actor.
-3. **Coupling & Closure Audit**:
-   - Run `arc verify scan-world <entity.pk>` on every stateful core table so coupled foreign-key tables, balances, quotas, and topics are 100% bound into `world_flags`.
-   - When a state-machine spec exists, run `python3 ~/.agents/skills/arc-plan/scripts/check_closure.py check <spec>` to expose dead-end states, missing timeout/exception exits, unhandled duplicate/late events, and race points before runtime E2E begins.
+3. **Coupling, Transitive API Closure & Completeness Audit**:
+   - Run `arc verify scan-closure <api-or-handler...> --repo . --out docs/01-系统设计/<slug>.api-closure.yaml` to expand each critical API to its deepest leaf business nodes, per-layer DB/CAS mutations, and `TxManager` atomic vs post-commit/cross-tx split boundaries (explicitly flagging any `UNRESOLVED_DYNAMIC_EDGE` or SCC `CYCLE_BACK_EDGE`).
+   - Run `arc verify scan-world <entity.pk> --recursive --format yaml` on every stateful core table so 1..N-hop coupled foreign-key tables, balances, quotas, and topics are 100% bound into `world_flags`.
+   - When a formal spec exists, run `python3 ~/.agents/skills/arc-plan/scripts/check_closure.py check <spec> --api-closure docs/01-系统设计/<slug>.api-closure.yaml` and `arc verify formal gate-closure --manifest docs/01-系统设计/<slug>.api-closure.yaml --spec <spec> --story <story.yaml>` to expose missing leaf states, dead-end states, missing rollback/timeout exits, unhandled cross-tx crash points, and race points before runtime E2E begins.
 
 ## 2. Phase 2: Designing Cases Across the 5 QA Behavior Tracks
 

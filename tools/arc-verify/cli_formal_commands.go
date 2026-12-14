@@ -16,7 +16,8 @@ import (
 func printFormalUsage() {
 	// 1. 打印形式化验证四大核心子命令及其参数契约
 	fmt.Fprintln(os.Stderr, `Usage:
-  arc verify formal check           [--repo DIR] [--spec FILE] [--tool auto|tlc|apalache|quint|closure] [--timeout SEC] [--format json|ai-md] [--db PATH]
+  arc verify formal check           [--repo DIR] [--spec FILE] [--api-closure FILE] [--tool auto|tlc|apalache|quint|closure] [--timeout SEC] [--format json|ai-md] [--db PATH]
+  arc verify formal gate-closure    --manifest <file.api-closure.yaml> --spec <file.closure.yaml|file.qnt|file.tla> [--story FILE] [--repo DIR] [--format json|ai-md] [--db PATH]
   arc verify formal derive          --spec <file.closure.yaml|file.qnt|file.tla|trace.itf.json> [--out-story FILE] [--out-test FILE] [--lang go|rust|typescript|python] [--format json|yaml|ai-md]
   arc verify formal validate-trace  --spec <file.closure.yaml|trace.itf.json> [--story ID] [--run ID] [--trace-file FILE] [--format json|ai-md] [--db PATH]
   arc verify formal linearizability --history <ops.json|ops.jsonl> [--model register|kv|cas-ledger|lock] [--max-steps 200000] [--format json|ai-md] [--db PATH]`)
@@ -40,6 +41,8 @@ func cmdFormal(args []string) int {
 		return 0
 	case "check":
 		return cmdFormalCheck(rest)
+	case "gate-closure":
+		return cmdFormalGateClosure(rest)
 	case "derive":
 		return cmdFormalDerive(rest)
 	case "validate-trace":
@@ -63,6 +66,7 @@ func cmdFormalCheck(args []string) int {
 	fl := flag.NewFlagSet("formal check", flag.ContinueOnError)
 	repoDir := fl.String("repo", ".", "repository root")
 	specPath := fl.String("spec", "", "optional single .tla/.qnt/.closure.yaml spec path")
+	apiClosurePath := fl.String("api-closure", "", "optional .api-closure.yaml manifest for zero-omission completeness gate")
 	tool := fl.String("tool", "auto", "engine preference: auto | tlc | apalache | quint | closure")
 	timeoutSec := fl.Int("timeout", 120, "per-spec model check timeout seconds")
 	format := fl.String("format", "json", "output format: json | ai-md")
@@ -81,10 +85,11 @@ func cmdFormalCheck(args []string) int {
 
 	// 2. 执行形式化模型检查并持久化至 formal_verify_runs 账本表
 	rep, err := runFormalCheck(FormalCheckOptions{
-		RepoRoot:   *repoDir,
-		SpecPath:   *specPath,
-		Tool:       *tool,
-		TimeoutSec: *timeoutSec,
+		RepoRoot:       *repoDir,
+		SpecPath:       *specPath,
+		APIClosurePath: *apiClosurePath,
+		Tool:           *tool,
+		TimeoutSec:     *timeoutSec,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "arc verify formal check: %v\n", err)
@@ -147,6 +152,62 @@ func persistFormalCheckReport(ledger *StoryLedger, rep *FormalCheckReport) error
 		ReceiptSHA256:    rep.ReceiptSHA256,
 		CreatedAt:        rep.CreatedAt,
 	})
+}
+
+// cmdFormalGateClosure 执行 API 递归业务闭包与形式化规格/Storyline 零遗漏完整性对账闸门
+// 请求体
+// args 命令行参数切片
+// 响应体
+// code 进程退出状态码（仅 PASS 返回 0）
+func cmdFormalGateClosure(args []string) int {
+	// 1. 解析 API 闭包清单路径、形式化规格路径、可选 Storyline 路径与账本路径
+	fl := flag.NewFlagSet("formal gate-closure", flag.ContinueOnError)
+	repoDir := fl.String("repo", ".", "repository root")
+	manifestPath := fl.String("manifest", "", "API business closure manifest (.api-closure.yaml | .json)")
+	apiClosureAlias := fl.String("api-closure", "", "alias for --manifest")
+	specPath := fl.String("spec", "", "formal spec path (.closure.yaml | .qnt | .tla)")
+	storyPath := fl.String("story", "", "optional storyline path to verify 100% recursive world_flags binding")
+	format := fl.String("format", "json", "output format: json | ai-md")
+	dbPath := fl.String("db", defaultVerifyDB, "ledger database path")
+	if _, err := parseInterleavedFlags(fl, args); err != nil {
+		return 2
+	}
+	visited := map[string]bool{}
+	fl.Visit(func(f *flag.Flag) {
+		visited[f.Name] = true
+	})
+	manifest := nonEmpty(*manifestPath, *apiClosureAlias)
+	if strings.TrimSpace(manifest) == "" || strings.TrimSpace(*specPath) == "" {
+		fmt.Fprintln(os.Stderr, "usage: arc verify formal gate-closure --manifest <file.api-closure.yaml> --spec <file.closure.yaml|file.qnt|file.tla> [--story FILE] [--repo DIR] [--format json|ai-md]")
+		return 2
+	}
+
+	// 2. 运行 G1-G6 零遗漏对账闸门并写入 formal_verify_runs 账本收据
+	rep, err := evaluateClosureCompletenessGate(ClosureGateOptions{
+		RepoRoot:     *repoDir,
+		ManifestPath: manifest,
+		SpecPath:     *specPath,
+		StoryPath:    *storyPath,
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "arc verify formal gate-closure: %v\n", err)
+		return 1
+	}
+	if ledger, lErr := openStoryLedger(resolveVerifyDBPath(*dbPath, *repoDir, visited["db"])); lErr == nil {
+		_ = persistClosureGateReport(ledger, rep)
+		_ = ledger.Close()
+	}
+
+	// 3. 按请求格式输出结果并返回退出码
+	if *format == "ai-md" {
+		fmt.Print(renderClosureCompletenessMarkdown(rep))
+	} else {
+		_ = emitRawJSON(json.MarshalIndent(rep, "", "  "))
+	}
+	if rep.Verdict != string(VerdictPass) {
+		return 1
+	}
+	return 0
 }
 
 // cmdFormalDerive 从形式化模型自动派生 6D Storyline YAML 与多语言状态机属性测试骨架

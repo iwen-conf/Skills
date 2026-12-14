@@ -11,11 +11,12 @@ const usage = `arc verify %s — Comprehensive Code-Level (34 Techniques), Forma
 
 Usage:
   arc verify code         <catalog|plan|run|explain|gate|snapshot> [flags]
-  arc verify formal       <check|derive|validate-trace|linearizability> [flags]
+  arc verify formal       <check|gate-closure|derive|validate-trace|linearizability> [flags]
   arc verify audit-tests  [--repo DIR] [--format json|ai-md]
   arc verify init         [--db PATH]
   arc verify scan-surface [--repo DIR] [--format json|yaml|ai-md]
-  arc verify scan-world   <focal_entity> [--repo DIR] [--format json|yaml|ai-md]
+  arc verify scan-closure <api-or-handler...> [--all-apis] [--repo DIR] [--out FILE] [--format yaml|json|ai-md]
+  arc verify scan-world   <focal_entity> [--repo DIR] [--recursive] [--max-hops 6] [--format json|yaml|ai-md]
   arc verify lint-story   <story.yaml> [--repo DIR] [--world-scan] [--max-errors 5] [--format json|ai-md]
   arc verify plan-shards  <story.yaml> [--out FILE] [--format yaml|json]
   arc verify checkpoint   <build|clone|promote|list> --story <story.yaml> [--save ID] [--ns NS] [--engine dir|turso|sqlite|postgres] [--pg-url URL] [--db PATH]
@@ -62,6 +63,8 @@ func dispatch(cmd string, args []string) int {
 		return cmdInit(args)
 	case "scan-surface":
 		return cmdScanSurface(args)
+	case "scan-closure":
+		return cmdScanClosure(args)
 	case "scan-world":
 		return cmdScanWorld(args)
 	case "lint-story":

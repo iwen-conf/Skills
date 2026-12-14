@@ -44,6 +44,20 @@ var (
 // scanWorldFlags scans SQL schemas/migrations, ORM models, and async topics in repoRoot
 // to extract every coupled entity referencing focalEntity (e.g. "users.id").
 func scanWorldFlags(repoRoot, focalEntity string) (*WorldScanResult, error) {
+	return scanWorldFlagsWithOptions(repoRoot, focalEntity, false, 1)
+}
+
+// scanWorldFlagsWithOptions 扫描焦点实体的耦合状态标志，支持按需启用多跳递归外键闭包扩散
+// 请求体
+// repoRoot 仓库根目录路径
+// focalEntity 焦点实体或表列标识（如 orders.id）
+// recursive 是否启用多跳外键图递归扩散
+// maxHops 最大外键扩散跳数（默认 6）
+// 响应体
+// res 耦合 world_flags 扫描结果指针
+// err 路径或文件遍历错误
+func scanWorldFlagsWithOptions(repoRoot, focalEntity string, recursive bool, maxHops int) (*WorldScanResult, error) {
+	// 1. 解析目标实体词元并初始化去重收集器
 	absRoot, err := filepath.Abs(repoRoot)
 	if err != nil {
 		return nil, err
@@ -67,6 +81,7 @@ func scanWorldFlags(repoRoot, focalEntity string) (*WorldScanResult, error) {
 		res.SuggestedFlags[c.Flag] = c.Source
 	}
 
+	// 2. 执行常规 1-hop SQL/ORM/异步主题扫描
 	err = filepath.WalkDir(absRoot, func(path string, d fs.DirEntry, werr error) error {
 		if werr != nil {
 			return nil
@@ -109,6 +124,40 @@ func scanWorldFlags(repoRoot, focalEntity string) (*WorldScanResult, error) {
 	})
 	if err != nil {
 		return nil, err
+	}
+
+	// 3. 当启用 --recursive 时，沿多跳外键邻接图补充全部间接级联耦合表的状态/金额/版本列
+	if recursive {
+		if maxHops <= 0 {
+			maxHops = 6
+		}
+		fkGraph, fkErr := buildSchemaFKGraph(absRoot)
+		if fkErr != nil {
+			return nil, fkErr
+		}
+		coupled := collectRecursiveCoupledTables(fkGraph, []string{tableLower}, maxHops)
+		for _, ct := range coupled {
+			for _, col := range ct.StatusColumns {
+				add(WorldFlagCandidate{
+					Flag: ct.Table + "_" + col, Source: ct.Table + "." + col, File: ct.File, Line: ct.Line, Kind: "sql_status",
+				})
+			}
+			for _, col := range ct.AmountColumns {
+				add(WorldFlagCandidate{
+					Flag: ct.Table + "_" + col, Source: ct.Table + "." + col, File: ct.File, Line: ct.Line, Kind: "sql_amount",
+				})
+			}
+			for _, col := range ct.VersionColumns {
+				add(WorldFlagCandidate{
+					Flag: ct.Table + "_" + col, Source: ct.Table + "." + col, File: ct.File, Line: ct.Line, Kind: "sql_status",
+				})
+			}
+			if len(ct.StatusColumns) == 0 && len(ct.AmountColumns) == 0 && len(ct.VersionColumns) == 0 {
+				add(WorldFlagCandidate{
+					Flag: ct.Table + "_active_count", Source: ct.Table + ".count", File: ct.File, Line: ct.Line, Kind: "sql_fk",
+				})
+			}
+		}
 	}
 
 	sort.Slice(res.Candidates, func(i, j int) bool {

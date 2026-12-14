@@ -17,11 +17,13 @@ func TestUnifiedLedgerPreservesVerifierSubcommandPosition(t *testing.T) {
 		{[]string{"completion", "cancel.story.yaml"}, []string{"completion", "--db", "/project/.arc/arc.db", "cancel.story.yaml"}},
 		{[]string{"explain", "--story", "ecommerce_account_cancellation", "--format", "ai-md"}, []string{"explain", "--db", "/project/.arc/arc.db", "--story", "ecommerce_account_cancellation", "--format", "ai-md"}},
 		{[]string{"scan-surface", "--repo", "."}, []string{"scan-surface", "--db", "/project/.arc/arc.db", "--repo", "."}},
+		{[]string{"scan-closure", "OrderController.Create", "--repo", "."}, []string{"scan-closure", "--db", "/project/.arc/arc.db", "OrderController.Create", "--repo", "."}},
 		{[]string{"snapshot", "--story", "ecommerce_account_cancellation", "--out", "out"}, []string{"snapshot", "--db", "/project/.arc/arc.db", "--story", "ecommerce_account_cancellation", "--out", "out"}},
 		{[]string{"code"}, []string{"code"}},
 		{[]string{"code", "--help"}, []string{"code", "--help"}},
 		{[]string{"code", "catalog", "--lang", "rust"}, []string{"code", "catalog", "--lang", "rust"}},
 		{[]string{"formal", "check", "--repo", "."}, []string{"formal", "check", "--db", "/project/.arc/arc.db", "--repo", "."}},
+		{[]string{"formal", "gate-closure", "--manifest", "a.api-closure.yaml", "--spec", "a.closure.yaml"}, []string{"formal", "gate-closure", "--db", "/project/.arc/arc.db", "--manifest", "a.api-closure.yaml", "--spec", "a.closure.yaml"}},
 		{[]string{"formal", "validate-trace", "--spec", "a.yaml", "--story", "s1"}, []string{"formal", "validate-trace", "--db", "/project/.arc/arc.db", "--spec", "a.yaml", "--story", "s1"}},
 		{[]string{"formal", "derive", "--spec", "a.yaml"}, []string{"formal", "derive", "--spec", "a.yaml"}},
 		{[]string{"formal", "linearizability", "--history", "ops.json"}, []string{"formal", "linearizability", "--history", "ops.json"}},
@@ -39,7 +41,7 @@ func TestUnifiedLedgerPreservesVerifierSubcommandPosition(t *testing.T) {
 	if got := extractVerifyRepoArg([]string{"code", "run", "--repo", "/tmp/other"}); got != "/tmp/other" {
 		t.Fatalf("extractVerifyRepoArg mismatch: got %q", got)
 	}
-	if shouldLockVerifyCommand([]string{"play", "story.yaml"}) || shouldLockVerifyCommand([]string{"code", "run"}) || shouldLockVerifyCommand([]string{"formal", "check"}) || shouldLockVerifyCommand([]string{"audit-tests"}) {
+	if shouldLockVerifyCommand([]string{"play", "story.yaml"}) || shouldLockVerifyCommand([]string{"code", "run"}) || shouldLockVerifyCommand([]string{"formal", "check"}) || shouldLockVerifyCommand([]string{"formal", "gate-closure"}) || shouldLockVerifyCommand([]string{"scan-closure", "--all-apis"}) || shouldLockVerifyCommand([]string{"audit-tests"}) {
 		t.Fatal("long-running or stateless verify execution should not hold global arc.lock")
 	}
 }

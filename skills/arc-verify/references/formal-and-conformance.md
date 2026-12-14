@@ -8,24 +8,36 @@ Dual-kernel formal assurance playbook for `arc-plan` + `arc-verify`: combine **Q
 |---|---|---|---|---|
 | **Quint (AI-Friendly TLA+)** | `docs/01-系统设计/<domain>.qnt` | `quint verify --out-itf=...` (Apalache/simulator) | Type-checked data invariants, conservation math, temporal liveness, standard **ITF JSON counterexamples** | `BLOCKED` (`npm i -g @informalsystems/quint`) |
 | **Native TLA+ / PlusCal** | `docs/01-系统设计/<domain>.tla` + `.cfg` | `tlc` (`TLA2TOOLS_JAR`) / `apalache-mc check` | Exhaustive explicit-state or symbolic SMT verification of `Init /\ [][Next]_vars /\ WF_vars(Next)` | `BLOCKED` (`brew install tlaps` / `apalache-mc`) |
-| **Enhanced Business Closure** | `docs/01-系统设计/<domain>.closure.yaml` | `check_closure.py check` (zero-dep Python stdlib) | R1–R22: data `variables`, safe AST `guard`/`expr` invariants, R21 async/crash interleaving, R22 SCC livelock & `liveness` | Built-in (`export-tla` / `export-quint` / `export-story`) |
+| **Enhanced Business Closure** | `docs/01-系统设计/<domain>.closure.yaml` | `check_closure.py check` (zero-dep Python stdlib) | R1–R23: data `variables`, safe AST `guard`/`expr` invariants, R21 async/crash interleaving, R22 SCC livelock & `liveness`, R23 `tx_scopes` atomic Action folding | Built-in (`export-tla` / `export-quint` / `export-story`) |
+| **API Transitive Closure & Completeness Gate** | `docs/01-系统设计/<domain>.api-closure.yaml` | `arc verify scan-closure` + `arc verify formal gate-closure` (pure Go AST + polyglot) | Fixed-point API call tree + SCC cycles (`R13`), per-layer DB/CAS + multi-hop FKs, `TxManager` atomic vs cross-tx splits (`R20`/`R21`), zero-omission `G1`–`G6` gate | Built-in (marks ambiguous dynamic dispatch `UNRESOLVED_DYNAMIC_EDGE`, never silent skip) |
 | **Language-Level Bounded Proof** | `#[kani::proof]`, `__CPROVER_`, `CrossHair` | `cargo kani`, `cbmc`, `crosshair check .` | Memory/arithmetic overflow, UB freedom, function-level SMT pre/post-conditions | `BLOCKED` with exact install command |
 | **Concurrent Linearizability** | Concurrent op history JSON/JSONL | `arc verify formal linearizability` (pure Go) | Proves sequential linearization witness for `register`, `kv`, `cas-ledger` (non-negative + idempotency), `lock` | Built-in (`BLOCKED` if solver budget exceeded) |
 
 ## 2. Closed-Loop Workflow (`Spec -> Model Check -> Derive -> Run -> Trace Validate`)
 
-1. **Author & Scaffold**:
+1. **Extract Transitive API Closure & Author Spec**:
    ```bash
+   arc verify scan-closure "POST /api/v1/orders/:id/pay" --repo . --domain <slug> --out docs/01-系统设计/<slug>.api-closure.yaml
    python3 ~/.agents/skills/arc-plan/scripts/docs_scaffold.py init --repo . --kind quint --title "<领域协议>" --domain <slug>
    python3 ~/.agents/skills/arc-plan/scripts/docs_scaffold.py init --repo . --kind tla   --title "<领域协议>" --domain <slug>
    python3 ~/.agents/skills/arc-plan/scripts/check_closure.py export-tla   docs/01-系统设计/<slug>.closure.yaml --out docs/01-系统设计/<slug>.tla
    python3 ~/.agents/skills/arc-plan/scripts/check_closure.py export-quint docs/01-系统设计/<slug>.closure.yaml --out docs/01-系统设计/<slug>.qnt
    ```
-2. **Model Check & Persist Immutable Receipt**:
+   - **State-Space Control (`tx_scopes` Atomic Aggregation)**: Fold deterministic multi-table mutations inside the same `TxManager` atomic closure into one `tx_scopes.<id>.atomic_transitions` step (exported as a single TLA+ `Tx_<Scope>` / Quint `action tx_<scope>` action), and expand separate interleaved steps **only** at `CrossTxSplits` (`POST_COMMIT_EVENT`, `OUTBOX_OR_MQ`, `CROSS_TX_CALL`, `ASYNC_GOROUTINE`, `EXTERNAL_RPC`) with `model_options: { interleave_internal: true, simulate_crash_mid_cascade: true }`.
+2. **Model Check, Zero-Omission Completeness Gate & Immutable Receipt**:
    ```bash
+   arc verify formal gate-closure --manifest docs/01-系统设计/<slug>.api-closure.yaml \
+     --spec docs/01-系统设计/<slug>.closure.yaml [--story docs/07-测试质量/<slug>.story.yaml] --format ai-md
    arc verify formal check --repo . --format ai-md
    ```
-   Persists revision-bound receipts into `formal_verify_runs` (linkable via `arc verify task-proof --graph formal --task formal/all`).
+   - `arc verify formal check` automatically invokes `gate-closure` whenever `--api-closure` is passed or a sibling `<slug>.api-closure.(yaml|yml|json)` exists next to `<slug>.(closure.yaml|qnt|tla)`, persisting receipts into `formal_verify_runs` (linkable via `arc verify task-proof --graph formal --task formal/all`).
+   - **Mandatory `G1`–`G6` Completeness Checks (Zero Fake-Green)**:
+     - `G1` (`UNCOVERED_LEAF_STATE`): every mutating/event-emitting leaf business node must be modeled or bound in `code_bindings.leaf_nodes` / `waivers`.
+     - `G2` (`UNCOVERED_DB_MUTATION` / `UNCOVERED_CAS_TRANSITION`): every mutated table/lock/quota and concrete `WHERE status/version` CAS transition must exist in the formal spec.
+     - `G3` (`UNCOVERED_ROLLBACK_BRANCH`): every mutating `TxScope` rollback/error exit must map to an `exception` transition, `race_policy`, or `tx_scopes.rollback_on`.
+     - `G4` (`UNCOVERED_CROSS_TX_SPLIT` / `UNAGGREGATED_ATOMIC_TX`): every cross-tx / post-commit split must be modeled as a distinct interleaved event/action with `simulate_crash_mid_cascade: true` (`FAIL` if disabled), and multi-table atomic `TxManager` scopes under async mode must be grouped in `tx_scopes`.
+     - `G5` (`UNCOVERED_CYCLE_TERMINATION`): every Tarjan SCC `CYCLE_BACK_EDGE` must declare `terminates_by` (`R13`) or temporal `liveness`/`eventually`.
+     - `G6` (`UNRESOLVED_DYNAMIC_EDGE` / `UNBOUND_STORY_WORLD_FLAG`): every ambiguous multi-impl/dynamic dispatch must be explicitly closed via `code_bindings.resolved_dynamic_edges`, runtime `[ARC_STEP_EVIDENCE]` trace, or a non-empty `waivers` reason (and 100% of recursive `world_flags` bound when `--story` is supplied).
 3. **Derive Executable Tests & 6D Storyline Skeleton**:
    ```bash
    arc verify formal derive --spec docs/01-系统设计/<slug>.closure.yaml \

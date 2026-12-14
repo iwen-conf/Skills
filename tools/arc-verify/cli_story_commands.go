@@ -122,24 +122,100 @@ func cmdScanSurface(args []string) int {
 	}
 }
 
+// cmdScanClosure 提取 API 入口的全链路有序递归业务闭包、DB 读写/CAS 契约与事务管理器边界
+// 请求体
+// args 命令行参数切片
+// 响应体
+// code 进程退出状态码
+func cmdScanClosure(args []string) int {
+	// 1. 解析目标 API/处理器参数、深度上限、输出路径与格式标志
+	fl := flag.NewFlagSet("scan-closure", flag.ContinueOnError)
+	repoDir := fl.String("repo", ".", "repository root")
+	allAPIs := fl.Bool("all-apis", false, "scan all discovered API entrypoints in the repository")
+	maxDepth := fl.Int("max-depth", 16, "maximum transitive call depth")
+	maxFKHops := fl.Int("max-fk-hops", 6, "maximum recursive foreign-key cascade hops")
+	domain := fl.String("domain", "", "optional domain slug recorded in manifest")
+	outFile := fl.String("out", "", "optional output file path (e.g. docs/01-系统设计/<domain>.api-closure.yaml)")
+	format := fl.String("format", "yaml", "output format: yaml | json | ai-md")
+	_ = fl.String("db", "", "optional ledger path (ignored)")
+	pos, err := parseInterleavedFlags(fl, args)
+	if err != nil || (!*allAPIs && len(pos) == 0) {
+		fmt.Fprintln(os.Stderr, "usage: arc verify scan-closure <api-or-handler...> [--all-apis] [--repo DIR] [--max-depth 16] [--max-fk-hops 6] [--domain SLUG] [--out FILE] [--format yaml|json|ai-md]")
+		return 2
+	}
+
+	// 2. 执行递归业务闭包、DB/CAS 与事务边界扫描
+	manifest, err := scanAPIClosure(APIClosureScanOptions{
+		RepoRoot:  *repoDir,
+		Targets:   pos,
+		AllAPIs:   *allAPIs,
+		MaxDepth:  *maxDepth,
+		MaxFKHops: *maxFKHops,
+		Domain:    *domain,
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "arc verify scan-closure: %v\n", err)
+		return 1
+	}
+
+	// 3. 按格式序列化，指定 --out 时安全落盘，否则打印至标准输出
+	var rendered []byte
+	switch strings.ToLower(strings.TrimSpace(*format)) {
+	case "json":
+		rendered, err = json.MarshalIndent(manifest, "", "  ")
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "arc verify scan-closure json: %v\n", err)
+			return 1
+		}
+		rendered = append(rendered, '\n')
+	case "ai-md":
+		rendered = []byte(renderAPIClosureMarkdown(manifest))
+	default:
+		rendered, err = yaml.Marshal(manifest)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "arc verify scan-closure yaml: %v\n", err)
+			return 1
+		}
+	}
+	if strings.TrimSpace(*outFile) != "" {
+		absOut := resolvePathUnder(canonicalRepoRoot(nonEmpty(*repoDir, ".")), *outFile)
+		if mkErr := os.MkdirAll(filepath.Dir(absOut), 0o755); mkErr != nil {
+			fmt.Fprintf(os.Stderr, "arc verify scan-closure mkdir: %v\n", mkErr)
+			return 1
+		}
+		if wErr := os.WriteFile(absOut, rendered, 0o644); wErr != nil {
+			fmt.Fprintf(os.Stderr, "arc verify scan-closure write: %v\n", wErr)
+			return 1
+		}
+		fmt.Printf("API_CLOSURE_WRITTEN: %s (entries=%d nodes=%d leaves=%d tx_scopes=%d splits=%d unresolved=%d)\n",
+			*outFile, manifest.Summary.EntryCount, manifest.Summary.NodeCount, manifest.Summary.LeafNodeCount,
+			manifest.Summary.TxScopeCount, manifest.Summary.CrossTxSplitCount, manifest.Summary.UnresolvedEdgeCount)
+		return 0
+	}
+	fmt.Print(string(rendered))
+	return 0
+}
+
 // cmdScanWorld 扫描与核心业务实体耦合的跨表与异步 world_flags 候选集
 // 请求体
 // args 命令行参数切片
 // 响应体
 // code 进程退出状态码
 func cmdScanWorld(args []string) int {
-	// 1. 解析核心实体位置参数与输出格式标志
+	// 1. 解析核心实体位置参数、可选多跳递归开关与输出格式标志
 	fl := flag.NewFlagSet("scan-world", flag.ContinueOnError)
 	repoDir := fl.String("repo", ".", "repository root")
+	recursive := fl.Bool("recursive", false, "recursively traverse multi-hop foreign-key cascades")
+	maxHops := fl.Int("max-hops", 6, "maximum foreign-key traversal hops when --recursive is set")
 	format := fl.String("format", "json", "output format: json | yaml | ai-md")
 	_ = fl.String("db", "", "optional ledger path (ignored)")
 	pos, err := parseInterleavedFlags(fl, args)
 	if err != nil || len(pos) < 1 {
-		fmt.Fprintln(os.Stderr, "usage: arc verify scan-world <focal_entity> [--repo DIR] [--format json|yaml|ai-md]")
+		fmt.Fprintln(os.Stderr, "usage: arc verify scan-world <focal_entity> [--repo DIR] [--recursive] [--max-hops 6] [--format json|yaml|ai-md]")
 		return 2
 	}
 	// 2. 扫描关联状态字段并按请求格式输出
-	res, err := scanWorldFlags(*repoDir, pos[0])
+	res, err := scanWorldFlagsWithOptions(*repoDir, pos[0], *recursive, *maxHops)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "arc verify scan-world: %v\n", err)
 		return 1
@@ -167,12 +243,13 @@ func cmdLintStory(args []string) int {
 	fl := flag.NewFlagSet("lint-story", flag.ContinueOnError)
 	repoDir := fl.String("repo", ".", "repository root for --world-scan")
 	worldScan := fl.Bool("world-scan", false, "verify 100% world_flags binding against repo scan")
+	recursiveWorld := fl.Bool("recursive-world", false, "use multi-hop recursive foreign-key world-scan")
 	maxErr := fl.Int("max-errors", 5, "maximum fatal errors to display")
 	format := fl.String("format", "json", "output format: json | ai-md")
 	_ = fl.String("db", "", "optional ledger path (ignored)")
 	pos, err := parseInterleavedFlags(fl, args)
 	if err != nil || len(pos) < 1 {
-		fmt.Fprintln(os.Stderr, "usage: arc verify lint-story <story.yaml> [--repo DIR] [--world-scan] [--max-errors 5]")
+		fmt.Fprintln(os.Stderr, "usage: arc verify lint-story <story.yaml> [--repo DIR] [--world-scan] [--recursive-world] [--max-errors 5]")
 		return 2
 	}
 	// 2. 加载故事线定义并按需采集仓库耦合扫描结果
@@ -183,7 +260,7 @@ func cmdLintStory(args []string) int {
 	}
 	var scan *WorldScanResult
 	if *worldScan {
-		scan, err = scanWorldFlags(*repoDir, s.FocalEntity)
+		scan, err = scanWorldFlagsWithOptions(*repoDir, s.FocalEntity, *recursiveWorld, 6)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "arc verify lint-story world-scan: %v\n", err)
 			return 1

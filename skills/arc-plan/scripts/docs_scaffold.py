@@ -1575,8 +1575,28 @@ def check_docs(
                 if readme.is_file():
                     paired_md = entry / f"{child.name}.md"
                     paired_dir = entry / child.stem
+                    paired_formal = False
+                    if child.is_file() and entry.name == "01-系统设计":
+                        for api_ext in (
+                            ".api-closure.yaml",
+                            ".api-closure.yml",
+                            ".api-closure.json",
+                        ):
+                            if child.name.endswith(api_ext):
+                                stem_prefix = child.name[: -len(api_ext)]
+                                for formal_ext in (
+                                    ".closure.yaml",
+                                    ".closure.yml",
+                                    ".qnt",
+                                    ".tla",
+                                ):
+                                    if f"{stem_prefix}{formal_ext}" in indexed_targets:
+                                        paired_formal = True
+                                        break
+                                break
                     is_indexed = (
                         child.name in indexed_targets
+                        or paired_formal
                         or (child.is_dir() and paired_md.name in indexed_targets)
                         or (
                             child.is_file()

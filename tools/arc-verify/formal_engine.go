@@ -30,6 +30,8 @@ type FormalCheckOptions struct {
 	RepoRoot string
 	// SpecPath 显式指定的单个形式化规格文件路径（为空时全仓自动发现）
 	SpecPath string
+	// APIClosurePath 可选显式指定的 API 闭包事实清单路径（*.api-closure.yaml|.json）
+	APIClosurePath string
 	// Tool 指定检查引擎（auto | tlc | apalache | quint | closure）
 	Tool string
 	// ArtifactDir 可选产物输出目录（用于保存 Quint ITF 轨迹与原始日志）
@@ -117,6 +119,60 @@ func runFormalCheck(opts FormalCheckOptions) (*FormalCheckReport, error) {
 		default:
 			rep.BlockedCount++
 		}
+		// 若显式传入 --api-closure 或同目录存在配对 <stem>.api-closure.* 清单，则自动执行零遗漏对账闸门
+		manifestPath, mErr := findCompanionAPIClosureManifest(absRoot, specPath, opts.APIClosurePath)
+		if mErr != nil {
+			rep.Results = append(rep.Results, FormalSpecResult{
+				SpecPath:            res.SpecPath + "#closure-gate",
+				SpecSHA256:          res.SpecSHA256,
+				Kind:                "closure_gate",
+				Engine:              "arc-formal-gate-closure",
+				Verdict:             string(VerdictBlocked),
+				MissingPrerequisite: mErr.Error(),
+			})
+			rep.BlockedCount++
+			continue
+		}
+		if manifestPath != "" {
+			gateRep, gErr := evaluateClosureCompletenessGate(ClosureGateOptions{
+				RepoRoot:     absRoot,
+				ManifestPath: manifestPath,
+				SpecPath:     specPath,
+			})
+			if gErr != nil {
+				rep.Results = append(rep.Results, FormalSpecResult{
+					SpecPath:      res.SpecPath + "#closure-gate",
+					SpecSHA256:    res.SpecSHA256,
+					Kind:          "closure_gate",
+					Engine:        "arc-formal-gate-closure",
+					Verdict:       string(VerdictFail),
+					FailureReason: gErr.Error(),
+				})
+				rep.ProofsFailed++
+			} else {
+				gateRes := FormalSpecResult{
+					SpecPath:       res.SpecPath + "#closure-gate",
+					SpecSHA256:     gateRep.ManifestSHA256,
+					Kind:           "closure_gate",
+					Engine:         "arc-formal-gate-closure",
+					Verdict:        string(VerdictPass),
+					StatesExplored: gateRep.TotalObligations,
+				}
+				if gateRep.Verdict != string(VerdictPass) {
+					gateRes.Verdict = string(VerdictFail)
+					firstMsg := gateRep.Verdict
+					if len(gateRep.Gaps) > 0 {
+						g := gateRep.Gaps[0]
+						firstMsg = fmt.Sprintf("%s [%s/%s] %s: %s", gateRep.Verdict, g.Classification, g.Category, g.Target, g.Detail)
+					}
+					gateRes.FailureReason = firstMsg
+					rep.ProofsFailed++
+				} else {
+					rep.ProofsVerified++
+				}
+				rep.Results = append(rep.Results, gateRes)
+			}
+		}
 	}
 	switch {
 	case rep.ProofsFailed > 0:
@@ -172,6 +228,9 @@ func discoverFormalSpecs(absRoot, explicitSpec string) ([]string, error) {
 			return nil
 		}
 		low := strings.ToLower(d.Name())
+		if strings.HasSuffix(low, ".api-closure.yaml") || strings.HasSuffix(low, ".api-closure.yml") {
+			return nil
+		}
 		if strings.HasSuffix(low, ".tla") || strings.HasSuffix(low, ".qnt") ||
 			strings.HasSuffix(low, ".closure.yaml") || strings.HasSuffix(low, ".closure.yml") {
 			specs = append(specs, path)
@@ -183,6 +242,49 @@ func discoverFormalSpecs(absRoot, explicitSpec string) ([]string, error) {
 	}
 	sort.Strings(specs)
 	return specs, nil
+}
+
+// findCompanionAPIClosureManifest 查找显式指定或与形式化规格同目录配对的 <stem>.api-closure.* 清单
+// 请求体
+// absRoot 仓库根目录绝对路径
+// specPath 形式化规格绝对路径
+// explicitManifest 显式传入的 --api-closure 清单路径（可为空）
+// 响应体
+// manifestPath 命中的清单绝对路径（无配对清单为空）
+// err 显式指定清单不存在错误
+func findCompanionAPIClosureManifest(absRoot, specPath, explicitManifest string) (string, error) {
+	// 1. 显式指定时强制校验存在性
+	if strings.TrimSpace(explicitManifest) != "" {
+		resolved := resolvePathUnder(absRoot, explicitManifest)
+		if _, err := os.Stat(resolved); err != nil {
+			return "", fmt.Errorf("api-closure manifest not found %s: %w", resolved, err)
+		}
+		return resolved, nil
+	}
+	// 2. 自动探测同目录同域前缀的 <stem>.api-closure.(yaml|yml|json)
+	dir := filepath.Dir(specPath)
+	base := filepath.Base(specPath)
+	low := strings.ToLower(base)
+	stem := base
+	switch {
+	case strings.HasSuffix(low, ".closure.yaml"):
+		stem = base[:len(base)-len(".closure.yaml")]
+	case strings.HasSuffix(low, ".closure.yml"):
+		stem = base[:len(base)-len(".closure.yml")]
+	case strings.HasSuffix(low, ".qnt"):
+		stem = base[:len(base)-len(".qnt")]
+	case strings.HasSuffix(low, ".tla"):
+		stem = base[:len(base)-len(".tla")]
+	default:
+		return "", nil
+	}
+	for _, ext := range []string{".api-closure.yaml", ".api-closure.yml", ".api-closure.json"} {
+		cand := filepath.Join(dir, stem+ext)
+		if st, err := os.Stat(cand); err == nil && !st.IsDir() {
+			return cand, nil
+		}
+	}
+	return "", nil
 }
 
 // executeSingleFormalSpec 按文件扩展名与工具偏好调度真实模型检查器并解析状态数与反例

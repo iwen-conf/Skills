@@ -33,10 +33,11 @@ const usage = "arc %s — unified Arc CLI with local state database\n\n" +
 	"  arc idx daemon <action> [flags] Manage background code indexer\n" +
 	"  arc index flush [--repo DIR]    Acknowledge outbox only after healthy index\n" +
 	"  arc verify code <catalog|plan|run|explain|gate|snapshot> [flags]  34-technique polyglot code verification\n" +
-	"  arc verify formal <check|derive|validate-trace|linearizability>   TLA+/Quint formal & trace conformance\n" +
+	"  arc verify formal <check|gate-closure|derive|validate-trace|linearizability>  TLA+/Quint formal & closure completeness gate\n" +
 	"  arc verify audit-tests [--repo DIR]  Anti-slop zero-assertion & fake-green test gate\n" +
 	"  arc verify scan-surface [flags] Inventory all HTTP/RPC/CLI/UI/MQ/SQL surfaces\n" +
-	"  arc verify scan-world <entity>  Extract coupled world_flags from SQL/ORM/topics\n" +
+	"  arc verify scan-closure <api>   Extract transitive business closure, DB/CAS & TxManager boundaries\n" +
+	"  arc verify scan-world <entity>  Extract coupled world_flags from SQL/ORM/topics (--recursive)\n" +
 	"  arc verify lint-story <file>    Validate storyline DAG, anti-softlock & write_scope\n" +
 	"  arc verify plan-shards <file>   Compile concurrent blind test shards\n" +
 	"  arc verify checkpoint <build|clone|list>  Manage checkpoint snapshots\n" +
@@ -344,14 +345,14 @@ func shouldLockVerifyCommand(args []string) bool {
 		return false
 	}
 	switch args[0] {
-	case "help", "--help", "-h", "version", "play":
+	case "help", "--help", "-h", "version", "play", "scan-surface", "scan-closure", "scan-world":
 		return false
 	case "code":
 		if len(args) >= 2 && args[1] == "run" {
 			return false
 		}
 	case "formal":
-		if len(args) >= 2 && (args[1] == "check" || args[1] == "derive" || args[1] == "linearizability") {
+		if len(args) >= 2 && (args[1] == "check" || args[1] == "gate-closure" || args[1] == "derive" || args[1] == "linearizability") {
 			return false
 		}
 	case "audit-tests":

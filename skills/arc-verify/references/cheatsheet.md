@@ -3,9 +3,10 @@
 ## 1. CLI Command Pipeline (`arc verify`)
 
 ```bash
-arc verify scan-surface --repo . --format ai-md              # 1. Inventory all API/RPC/CLI/UI/MQ/SQL surfaces
-arc verify scan-world <entity.col> --repo . --format yaml    # 2. Reverse-scan coupled tables, columns & topics
-arc verify lint-story <story.yaml> --repo . --world-scan     # 3. Validate DAG, 100% world_flags, anti-softlock & scopes
+arc verify scan-surface --repo . --format ai-md                        # 1. Inventory all API/RPC/CLI/UI/MQ/SQL surfaces
+arc verify scan-closure <api...> --repo . --out <domain>.api-closure.yaml  # 1b. Transitive business/DB/CAS/TxManager closure
+arc verify scan-world <entity.col> --repo . --recursive --format yaml  # 2. Multi-hop FK coupled tables, columns & topics
+arc verify lint-story <story.yaml> --repo . --world-scan [--recursive-world] # 3. Validate DAG, 100% world_flags, anti-softlock & scopes
 arc verify plan-shards <story.yaml> --out shards.yaml        # 4. Emit disjoint concurrent blind-test shards
 arc verify checkpoint build --story <story.yaml>             # 5. Materialize & PRAGMA quick_check non-empty TursoDB checkpoints
 arc verify checkpoint promote --save <id> --from <shard_db>  # 5b. Promote verified shard TursoDB into reusable baseline checkpoint
@@ -89,7 +90,8 @@ arc verify code explain  --plan <plan_id> [--run <run_id>] [--format ai-md]
 arc verify code gate     --plan <plan_id> [--min-tier P0|P1|P2|P3] [--require-overlooked] [--format ai-md]
 arc verify code snapshot --plan <plan_id> --out <empty_dir>
 arc verify audit-tests   --repo . [--format ai-md]                               # Built-in anti-slop zero-assertion gate
-arc verify formal check           --repo . [--spec FILE] [--tool auto|tlc|apalache|quint|closure] [--format ai-md]
+arc verify formal check           --repo . [--spec FILE] [--api-closure FILE] [--tool auto|tlc|apalache|quint|closure] [--format ai-md]
+arc verify formal gate-closure    --manifest <domain>.api-closure.yaml --spec <spec> [--story <story.yaml>] [--format ai-md]
 arc verify formal derive          --spec <spec> [--out-story FILE] [--out-test FILE] [--lang go|rust|typescript|python]
 arc verify formal validate-trace  --spec <spec|itf> [--story <id> | --trace-file <jsonl>] [--format ai-md]
 arc verify formal linearizability --history <ops.json> [--model register|kv|cas-ledger|lock] [--format ai-md]

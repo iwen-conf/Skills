@@ -53,7 +53,7 @@ var subcmdHelpRegistry = map[string]subcmdHelpSpec{
 			"arc idx impact users.id --prod-only",
 			"arc idx impact orders --path backend --format json",
 		},
-		Routing: "<entity-or-table.col> is POSITIONAL. Run `impact` before modifying schemas, DTOs, public signatures, or authoring `*.story.yaml`.",
+		Routing: "<entity-or-table.col> is POSITIONAL. Run `impact` before modifying schemas, DTOs, public signatures, or authoring `*.story.yaml`. For API-driven transitive business/DB/TxManager closure run `arc verify scan-closure <api-or-handler>`, and for multi-hop FK world_flags run `arc verify scan-world <entity> --recursive`.",
 	},
 	"search": {
 		Syntax:  "arc idx search '<zoekt-query>' [--path SUB] [--repo DIR] [--profile P] [--prod-only] [--context N] [--max N] [--format ai-md|json]",

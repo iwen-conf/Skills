@@ -318,8 +318,16 @@ def test_high_leverage_playbooks_and_skill_contracts() -> None:
         "REFUTED",
         "BLOCKED",
         "SPECIFICATION_GAP",
+        "scan-closure",
+        "gate-closure",
+        "UNRESOLVED_DYNAMIC_EDGE",
     ):
         assert token in formal_doc, f"missing {token!r} in formal-and-conformance.md"
+    assert "scan-closure" in verify_body and "gate-closure" in verify_body
+    plan_body = (REPO_ROOT / "skills" / "arc-plan" / "SKILL.md").read_text(
+        encoding="utf-8"
+    )
+    assert "scan-closure" in plan_body and "gate-closure" in plan_body
 
     audit_doc = (
         REPO_ROOT / "skills" / "arc-audit" / "references" / "appsec-and-review.md"

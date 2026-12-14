@@ -1,5 +1,9 @@
 package main
 
+import (
+	"gopkg.in/yaml.v3"
+)
+
 // FormalCounterexampleStep 描述形式化模型检查产出的单步反例状态快照
 type FormalCounterexampleStep struct {
 	// Index 反例轨迹序号（从1开始）
@@ -230,7 +234,101 @@ type LinearizabilityReport struct {
 	Reason string `json:"reason,omitempty"`
 }
 
-// closureModelYAML 描述 .closure.yaml 的强类型解析视图（用于 derive 与 validate-trace）
+// closureVarYAML 描述 .closure.yaml 中有界数据变量的标量或对象配置
+type closureVarYAML struct {
+	// Init 初始值字符串表示
+	Init string `yaml:"init"`
+	// Min 最小值字符串表示
+	Min string `yaml:"min"`
+	// Max 最大值字符串表示
+	Max string `yaml:"max"`
+}
+
+// UnmarshalYAML 兼容标量初值与映射对象两种 variables YAML 写法
+// 请求体
+// value 待反序列化的 YAML 语法树节点
+// 响应体
+// err 解析失败错误
+func (v *closureVarYAML) UnmarshalYAML(value *yaml.Node) error {
+	// 1. 标量形式直接记录为初始值，映射形式解析 init/min/max 字段
+	if value.Kind == yaml.ScalarNode {
+		v.Init = value.Value
+		return nil
+	}
+	type plainVar struct {
+		Init string `yaml:"init"`
+		Min  string `yaml:"min"`
+		Max  string `yaml:"max"`
+	}
+	var pv plainVar
+	if err := value.Decode(&pv); err != nil {
+		return err
+	}
+	v.Init = pv.Init
+	v.Min = pv.Min
+	v.Max = pv.Max
+	return nil
+}
+
+// closureTxScopeYAML 描述 .closure.yaml 中声明的事务管理器原子作用域配置
+type closureTxScopeYAML struct {
+	// Manager 事务管理器标识（如 repositories.TxManager）
+	Manager string `yaml:"manager"`
+	// AtomicTransitions 同一原子事务内合并执行的流转 ID 列表
+	AtomicTransitions []string `yaml:"atomic_transitions"`
+	// Tables 关联的数据表名称列表
+	Tables []string `yaml:"tables"`
+	// RollbackOn 显式声明的异常回滚出口列表
+	RollbackOn []string `yaml:"rollback_on"`
+	// PostCommitEmits 事务提交后派发的跨事务异步事件列表
+	PostCommitEmits []string `yaml:"post_commit_emits"`
+}
+
+// closureEntityBindingYAML 描述形式化实体与代码数据库表/状态列的映射关系
+type closureEntityBindingYAML struct {
+	// Table 对应的数据库表名称
+	Table string `yaml:"table"`
+	// StatusColumn 对应的状态列名
+	StatusColumn string `yaml:"status_column"`
+	// AmountColumns 对应的金额/配额列名列表
+	AmountColumns []string `yaml:"amount_columns"`
+	// VersionColumns 对应的乐观锁版本号列名列表
+	VersionColumns []string `yaml:"version_columns"`
+}
+
+// closureSplitBindingYAML 描述跨事务或提交后副作用切分点到形式化事件/动作的显式映射
+type closureSplitBindingYAML struct {
+	// Event 绑定的形式化事件名
+	Event string `yaml:"event"`
+	// Mode 切分模式（post_commit_async | cross_tx | external_rpc）
+	Mode string `yaml:"mode"`
+}
+
+// closureCodeBindingsYAML 描述形式化规格与源码 API 闭包清单之间的显式溯源绑定
+type closureCodeBindingsYAML struct {
+	// Entities 形式化实体到代码表列的显式映射
+	Entities map[string]closureEntityBindingYAML `yaml:"entities"`
+	// LeafNodes 已显式纳管的叶子业务节点 ID 或符号列表
+	LeafNodes []string `yaml:"leaf_nodes"`
+	// CrossTxSplits 跨事务切分点 ID 到形式化事件的映射
+	CrossTxSplits map[string]closureSplitBindingYAML `yaml:"cross_tx_splits"`
+	// ResolvedDynamicEdges 人工或运行时轨迹消解的动态派发边映射
+	ResolvedDynamicEdges map[string][]string `yaml:"resolved_dynamic_edges"`
+}
+
+// closureWaiverYAML 描述形式化检查或完整性对账闸门的单条显式豁免记录
+type closureWaiverYAML struct {
+	// Rule 豁免规则编号（如 R19 / G1 / CLOSURE_GATE）
+	Rule string `yaml:"rule"`
+	// Target 豁免目标标识（实体状态、表列、切分点或动态边）
+	Target string `yaml:"target"`
+	// Kind 可选缺口类别限定
+	Kind string `yaml:"kind"`
+	// Reason 必填的非空业务豁免理由
+	Reason string `yaml:"reason"`
+}
+
+// closureModelYAML 描述 .closure.yaml 的强类型解析视图（用于 derive、validate-trace 与 gate-closure）
 type closureModelYAML struct {
 	// Meta 模型元信息
 	Meta struct {
@@ -239,6 +337,15 @@ type closureModelYAML struct {
 		// Title 模型中文标题
 		Title string `yaml:"title"`
 	} `yaml:"meta"`
+	// ModelOptions 模型检查并发与崩溃开关配置
+	ModelOptions struct {
+		// InterleaveInternal 是否启用内部事件并发交错检查
+		InterleaveInternal bool `yaml:"interleave_internal"`
+		// SimulateCrashMidCascade 是否启用级联半途崩溃模拟
+		SimulateCrashMidCascade bool `yaml:"simulate_crash_mid_cascade"`
+	} `yaml:"model_options"`
+	// Variables 有界数值与布尔状态变量映射
+	Variables map[string]closureVarYAML `yaml:"variables"`
 	// Events 事件源定义映射
 	Events map[string]struct {
 		// Source 事件来源类型
@@ -248,6 +355,10 @@ type closureModelYAML struct {
 	} `yaml:"events"`
 	// Resources 资源守恒定义映射
 	Resources map[string]string `yaml:"resources"`
+	// TxScopes 事务管理器原子域定义映射
+	TxScopes map[string]closureTxScopeYAML `yaml:"tx_scopes"`
+	// CodeBindings 形式化模型到源码表/叶子/切分点的显式溯源绑定
+	CodeBindings closureCodeBindingsYAML `yaml:"code_bindings"`
 	// Entities 业务实体状态机定义映射
 	Entities map[string]closureEntityYAML `yaml:"entities"`
 	// Invariants 全局不变量列表
@@ -256,14 +367,18 @@ type closureModelYAML struct {
 		ID string `yaml:"id"`
 		// Desc 不变量说明
 		Desc string `yaml:"desc"`
+		// Expr 算术或逻辑表达式不变量
+		Expr string `yaml:"expr"`
 		// When 条件映射
 		When map[string][]string `yaml:"when"`
 		// Then 结论映射
 		Then map[string][]string `yaml:"then"`
 	} `yaml:"invariants"`
+	// Waivers 显式豁免记录列表
+	Waivers []closureWaiverYAML `yaml:"waivers"`
 }
 
-// closureEntityYAML 描述单个业务实体的状态、流转、忽略与竞态声明
+// closureEntityYAML 描述单个业务实体的状态、流转、忽略、字段与竞态声明
 type closureEntityYAML struct {
 	// States 状态枚举列表
 	States []string `yaml:"states"`
@@ -285,6 +400,18 @@ type closureEntityYAML struct {
 		To string `yaml:"to"`
 		// Kind 流转类别（normal | exception）
 		Kind string `yaml:"kind"`
+		// Guard 守卫条件表达式
+		Guard string `yaml:"guard"`
+		// Emits 同步或内部联动事件列表
+		Emits []string `yaml:"emits"`
+		// PostCommitEmits 事务提交后异步派发的事件列表
+		PostCommitEmits []string `yaml:"post_commit_emits"`
+		// TxScope 所属原子事务作用域 ID
+		TxScope string `yaml:"tx_scope"`
+		// TerminatesBy 环路终止条件声明（R13）
+		TerminatesBy string `yaml:"terminates_by"`
+		// Effects 数值或布尔变量变更效果映射
+		Effects map[string]string `yaml:"effects"`
 	} `yaml:"transitions"`
 	// Ignores 允许安全忽略的事件与状态集合
 	Ignores []struct {
@@ -297,4 +424,11 @@ type closureEntityYAML struct {
 	} `yaml:"ignores"`
 	// RacePolicy 竞态点裁决策略映射
 	RacePolicy map[string]string `yaml:"race_policy"`
+	// Fields 数据字段读写闭环登记映射
+	Fields map[string]struct {
+		// Writers 写入流转 ID 或外部来源列表
+		Writers []string `yaml:"writers"`
+		// Readers 读取流转 ID 或外部消费列表
+		Readers []string `yaml:"readers"`
+	} `yaml:"fields"`
 }

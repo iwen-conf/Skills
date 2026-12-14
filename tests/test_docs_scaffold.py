@@ -606,3 +606,37 @@ def test_closure_requires_domain_for_chinese_title_and_checks_intra_docs_links(
     assert bad.returncode == 1
     errors = "\n".join(json.loads(bad.stdout)["errors"])
     assert "broken intra-docs link '../00-产品需求/99-不存在.md'" in errors
+
+
+def test_api_closure_companion_manifest_passes_when_paired_and_fails_when_orphan(
+    tmp_path: Path,
+) -> None:
+    assert (
+        run_py(
+            DOCS_SCAFFOLD,
+            "init",
+            "--repo",
+            str(tmp_path),
+            "--kind",
+            "closure",
+            "--title",
+            "支付闭环",
+            "--domain",
+            "pay",
+        ).returncode
+        == 0
+    )
+    design_dir = tmp_path / "docs" / "01-系统设计"
+    (design_dir / "pay.api-closure.yaml").write_text(
+        "schema_version: 1\ndomain: pay\n", encoding="utf-8"
+    )
+    ok = run_py(DOCS_SCAFFOLD, "check", "--repo", str(tmp_path), "--json")
+    assert ok.returncode == 0, ok.stdout + ok.stderr
+
+    # Orphan .api-closure.yaml with no indexed companion spec must still fail check.
+    (design_dir / "orphan.api-closure.yaml").write_text(
+        "schema_version: 1\ndomain: orphan\n", encoding="utf-8"
+    )
+    bad = run_py(DOCS_SCAFFOLD, "check", "--repo", str(tmp_path), "--json")
+    assert bad.returncode == 1
+    assert "orphan.api-closure.yaml" in bad.stdout

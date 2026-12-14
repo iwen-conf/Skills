@@ -598,11 +598,177 @@ def check_liveness_and_sccs(
     return {"livelock_sccs": livelock_sccs, "liveness_violations": liveness_violations}
 
 
-# ----------------------------------------------------------------- Exporters
+# ----------------------------------------------------------------- API Closure Parity & Exporters
+def _norm_tok(raw: Any) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", str(raw or "").strip().lower()).strip("_")
+
+
+def _singular(word: str) -> str:
+    if word.endswith("ies") and len(word) > 3:
+        return word[:-3] + "y"
+    if word.endswith("ses") and len(word) > 3:
+        return word[:-2]
+    if word.endswith("s") and len(word) > 2 and not word.endswith("ss"):
+        return word[:-1]
+    return word
+
+
+def check_api_closure_parity(m: Any, manifest: Any, add: Any) -> None:
+    """Validate that mutating leaves, cross-tx splits, and unresolved edges from *.api-closure.yaml are modeled or waived."""
+    if not isinstance(manifest, dict):
+        add("R23", "ERROR", "api_closure", "API 业务闭包清单必须是 YAML/JSON 映射对象")
+        return
+    entity_tokens: set[str] = set()
+    for name in getattr(m, "ents", {}):
+        n = _norm_tok(name)
+        entity_tokens.update({n, _singular(n), _singular(n) + "s"})
+    for name in getattr(m, "vars", {}):
+        entity_tokens.add(_norm_tok(name))
+    for name in getattr(m, "resources", {}):
+        entity_tokens.add(_norm_tok(name))
+    bindings = getattr(m, "code_bindings", {}) or {}
+    bound_ents = bindings.get("entities") or {}
+    if isinstance(bound_ents, dict):
+        for en, eb in bound_ents.items():
+            entity_tokens.add(_norm_tok(en))
+            if isinstance(eb, dict) and eb.get("table"):
+                tb = _norm_tok(eb["table"])
+                entity_tokens.update({tb, _singular(tb), _singular(tb) + "s"})
+    bound_leaves = {_norm_tok(x) for x in (bindings.get("leaf_nodes") or [])}
+    bound_dyn = {
+        _norm_tok(k)
+        for k, v in (bindings.get("resolved_dynamic_edges") or {}).items()
+        if v
+    }
+    waived_targets = {
+        _norm_tok(w.get("target"))
+        for w in getattr(m, "waivers", [])
+        if isinstance(w, dict) and str(w.get("reason") or "").strip()
+    }
+
+    def covers_table(table: str) -> bool:
+        clean = re.sub(r"^(?:lock|quota):", "", str(table or "").strip().lower())
+        toks = {_norm_tok(clean), _norm_tok(_singular(clean))}
+        for tk in toks:
+            if not tk:
+                continue
+            if tk in entity_tokens or any(
+                tk in ek or (len(ek) >= 4 and ek in tk) for ek in entity_tokens
+            ):
+                return True
+        return False
+
+    for leaf in manifest.get("leaf_nodes") or []:
+        if not isinstance(leaf, dict) or not leaf.get("mutating"):
+            continue
+        nid = str(leaf.get("node_id") or "")
+        sym = str(leaf.get("symbol") or "")
+        if _norm_tok(nid) in waived_targets or _norm_tok(sym) in waived_targets:
+            continue
+        if _norm_tok(nid) in bound_leaves or _norm_tok(sym) in bound_leaves:
+            continue
+        effects = leaf.get("state_effects") or []
+        uncovered = [
+            str(e.get("table") or "")
+            for e in effects
+            if isinstance(e, dict)
+            and str(e.get("operation") or "") != "READ"
+            and not covers_table(str(e.get("table") or ""))
+        ]
+        if uncovered:
+            add(
+                "R23",
+                "ERROR",
+                f"leaf:{nid or sym}",
+                f"API 闭包变更叶子「{sym}」涉及表 {', '.join(uncovered)} 未在 .closure.yaml 建模或豁免",
+            )
+
+    splits = [
+        sp
+        for sp in (manifest.get("cross_tx_splits") or [])
+        if isinstance(sp, dict)
+        and _norm_tok(sp.get("split_id")) not in waived_targets
+        and _norm_tok(sp.get("to_target")) not in waived_targets
+    ]
+    if splits and not getattr(m, "model_options", {}).get("simulate_crash_mid_cascade"):
+        add(
+            "R23",
+            "ERROR",
+            "model_options.simulate_crash_mid_cascade",
+            f"API 闭包存在 {len(splits)} 处跨事务/提交后切分点，但 .closure.yaml 未开启 simulate_crash_mid_cascade: true",
+        )
+
+    for ue in manifest.get("unresolved_edges") or []:
+        if not isinstance(ue, dict):
+            continue
+        eid = str(ue.get("edge_id") or "")
+        cexpr = str(ue.get("call_expr") or "")
+        if (
+            _norm_tok(eid) in waived_targets
+            or _norm_tok(cexpr) in waived_targets
+            or _norm_tok(eid) in bound_dyn
+            or _norm_tok(cexpr) in bound_dyn
+        ):
+            continue
+        add(
+            "R23",
+            "ERROR",
+            f"dynamic:{eid or cexpr}",
+            f"API 闭包存在未消解动态派发边「{cexpr}」，需在 code_bindings.resolved_dynamic_edges 绑定或写明豁免理由",
+        )
+
+
 def _pascal(name: str) -> str:
     parts = re.split(r"[^A-Za-z0-9]+", name or "DomainModel")
     out = "".join(p.capitalize() for p in parts if p)
     return out if out and out[0].isalpha() else "Model" + out
+
+
+def _snake(name: str) -> str:
+    out = re.sub(r"[^a-z0-9]+", "_", str(name or "scope").lower()).strip("_")
+    return out if out and out[0].isalpha() else "tx_" + out
+
+
+def _format_var_effect_tla(vn: str, raw: Any) -> str | None:
+    s = str(raw).strip()
+    if re.fullmatch(r"[+-]\d+", s):
+        op = "+" if s[0] == "+" else "-"
+        return f"{vn}' = {vn} {op} {s[1:]}"
+    if re.fullmatch(r"=\s*-?\d+", s):
+        return f"{vn}' = {s[1:].strip()}"
+    if s.lower() in ("true", "false"):
+        return f"{vn}' = {'TRUE' if s.lower() == 'true' else 'FALSE'}"
+    return None
+
+
+def _format_var_effect_quint(vn: str, raw: Any) -> str | None:
+    s = str(raw).strip()
+    if re.fullmatch(r"[+-]\d+", s):
+        op = "+" if s[0] == "+" else "-"
+        return f"{vn}' = {vn} {op} {s[1:]}"
+    if re.fullmatch(r"=\s*-?\d+", s):
+        return f"{vn}' = {s[1:].strip()}"
+    if s.lower() in ("true", "false"):
+        return f"{vn}' = {s.lower()}"
+    return None
+
+
+def _collect_atomic_tx_bundles(m: Any) -> tuple[list[tuple[str, list[Any]]], set[str]]:
+    bundles: list[tuple[str, list[Any]]] = []
+    consumed_tids: set[str] = set()
+    tid_map = getattr(m, "tid", {}) or {}
+    for sc_name, sc in (getattr(m, "tx_scopes", {}) or {}).items():
+        by_ev: dict[str, list[Any]] = collections.defaultdict(list)
+        for atid in sc.get("atomic_transitions") or []:
+            tr = tid_map.get(atid)
+            if tr is not None:
+                by_ev[tr.ev].append(tr)
+        for ev, trs in by_ev.items():
+            if len(trs) >= 2:
+                bundles.append((f"{sc_name}_{ev}", trs))
+                for tr in trs:
+                    consumed_tids.add(tr.id)
+    return bundles, consumed_tids
 
 
 def export_tla(m: Any) -> str:
@@ -640,36 +806,87 @@ def export_tla(m: Any) -> str:
     lines.append("")
 
     actions: list[str] = []
+    atomic_bundles, consumed_tids = _collect_atomic_tx_bundles(m)
+    for bundle_name, trs in atomic_bundles:
+        act = f"Tx_{_pascal(bundle_name)}"
+        actions.append(act)
+        touched: set[str] = set()
+        res_delta: dict[str, int] = collections.defaultdict(int)
+        lines.append(f"{act} ==")
+        for tr in trs:
+            lines.append(f'  /\\ st_{tr.ent} = "{tr.frm}"')
+            lines.append(f'  /\\ st_{tr.ent}\' = "{tr.to}"')
+            touched.add(f"st_{tr.ent}")
+            for r in tr.acq:
+                res_delta[r] += 1
+            for r in tr.rel:
+                res_delta[r] -= 1
+            for vn, raw_eff in (tr.effects or {}).items():
+                if vn in var_names:
+                    stmt = _format_var_effect_tla(vn, raw_eff)
+                    if stmt:
+                        lines.append(f"  /\\ {stmt}")
+                        touched.add(vn)
+        for r, delta in res_delta.items():
+            if delta > 0:
+                lines.append(f"  /\\ res_{r}' = res_{r} + {delta}")
+                touched.add(f"res_{r}")
+            elif delta < 0:
+                lines.append(
+                    f"  /\\ res_{r} >= {-delta} /\\ res_{r}' = res_{r} - {-delta}"
+                )
+                touched.add(f"res_{r}")
+        unchanged = [v for v in all_vars if v not in touched]
+        if unchanged:
+            lines.append(f"  /\\ UNCHANGED <<{', '.join(unchanged)}>>")
+        lines.append("")
+
     for e in m.ents.values():
         if e.created:
             act = f"Create_{_pascal(e.name)}"
             actions.append(act)
-            unchanged = [v for v in all_vars if v != f"st_{e.name}"]
+            touched = {f"st_{e.name}"}
             lines.append(f"{act} ==")
             lines.append(f'  /\\ st_{e.name} = "NONE"')
             lines.append(f'  /\\ st_{e.name}\' = "{e.initial}"')
             for r in e.created["acq"]:
                 lines.append(f"  /\\ res_{r}' = res_{r} + 1")
-                unchanged = [v for v in unchanged if v != f"res_{r}"]
+                touched.add(f"res_{r}")
             for r in e.created["rel"]:
                 lines.append(f"  /\\ res_{r} > 0 /\\ res_{r}' = res_{r} - 1")
-                unchanged = [v for v in unchanged if v != f"res_{r}"]
+                touched.add(f"res_{r}")
+            for vn, raw_eff in (e.created.get("effects") or {}).items():
+                if vn in var_names:
+                    stmt = _format_var_effect_tla(vn, raw_eff)
+                    if stmt:
+                        lines.append(f"  /\\ {stmt}")
+                        touched.add(vn)
+            unchanged = [v for v in all_vars if v not in touched]
             if unchanged:
                 lines.append(f"  /\\ UNCHANGED <<{', '.join(unchanged)}>>")
             lines.append("")
         for t in e.trans:
+            if t.id in consumed_tids:
+                continue
             act = f"Step_{_pascal(t.id)}"
             actions.append(act)
-            unchanged = [v for v in all_vars if v != f"st_{e.name}"]
+            touched = {f"st_{e.name}"}
             lines.append(f"{act} ==")
             lines.append(f'  /\\ st_{e.name} = "{t.frm}"')
             lines.append(f'  /\\ st_{e.name}\' = "{t.to}"')
             for r in t.acq:
                 lines.append(f"  /\\ res_{r}' = res_{r} + 1")
-                unchanged = [v for v in unchanged if v != f"res_{r}"]
+                touched.add(f"res_{r}")
             for r in t.rel:
                 lines.append(f"  /\\ res_{r} > 0 /\\ res_{r}' = res_{r} - 1")
-                unchanged = [v for v in unchanged if v != f"res_{r}"]
+                touched.add(f"res_{r}")
+            for vn, raw_eff in (t.effects or {}).items():
+                if vn in var_names:
+                    stmt = _format_var_effect_tla(vn, raw_eff)
+                    if stmt:
+                        lines.append(f"  /\\ {stmt}")
+                        touched.add(vn)
+            unchanged = [v for v in all_vars if v not in touched]
             if unchanged:
                 lines.append(f"  /\\ UNCHANGED <<{', '.join(unchanged)}>>")
             lines.append("")
@@ -729,6 +946,42 @@ def export_quint(m: Any) -> str:
         + list(var_specs)
     )
     act_names: list[str] = []
+    atomic_bundles, consumed_tids = _collect_atomic_tx_bundles(m)
+    for bundle_name, trs in atomic_bundles:
+        an = f"tx_{_snake(bundle_name)}"
+        act_names.append(an)
+        stmts: list[str] = []
+        touched: set[str] = set()
+        res_delta: dict[str, int] = collections.defaultdict(int)
+        for tr in trs:
+            stmts.append(f'    st_{tr.ent} == "{tr.frm}"')
+            stmts.append(f'    st_{tr.ent}\' = "{tr.to}"')
+            touched.add(f"st_{tr.ent}")
+            for r in tr.acq:
+                res_delta[r] += 1
+            for r in tr.rel:
+                res_delta[r] -= 1
+            for vn, raw_eff in (tr.effects or {}).items():
+                if vn in var_specs:
+                    stmt = _format_var_effect_quint(vn, raw_eff)
+                    if stmt:
+                        stmts.append(f"    {stmt}")
+                        touched.add(vn)
+        for r, delta in res_delta.items():
+            if delta > 0:
+                stmts.append(f"    res_{r}' = res_{r} + {delta}")
+                touched.add(f"res_{r}")
+            elif delta < 0:
+                stmts.append(f"    res_{r} >= {-delta}")
+                stmts.append(f"    res_{r}' = res_{r} - {-delta}")
+                touched.add(f"res_{r}")
+        for uv in all_vars:
+            if uv not in touched:
+                stmts.append(f"    {uv}' = {uv}")
+        lines.append(f"  action {an} = all {{")
+        lines.append(",\n".join(stmts))
+        lines.append("  }")
+
     for e in m.ents.values():
         if e.created:
             an = f"create_{e.name}"
@@ -742,6 +995,12 @@ def export_quint(m: Any) -> str:
                 stmts.append(f"    res_{r} > 0")
                 stmts.append(f"    res_{r}' = res_{r} - 1")
                 touched.add(f"res_{r}")
+            for vn, raw_eff in (e.created.get("effects") or {}).items():
+                if vn in var_specs:
+                    stmt = _format_var_effect_quint(vn, raw_eff)
+                    if stmt:
+                        stmts.append(f"    {stmt}")
+                        touched.add(vn)
             for uv in all_vars:
                 if uv not in touched:
                     stmts.append(f"    {uv}' = {uv}")
@@ -749,6 +1008,8 @@ def export_quint(m: Any) -> str:
             lines.append(",\n".join(stmts))
             lines.append("  }")
         for t in e.trans:
+            if t.id in consumed_tids:
+                continue
             an = f"step_{t.id.lower()}"
             act_names.append(an)
             stmts = [f'    st_{e.name} == "{t.frm}"', f'    st_{e.name}\' = "{t.to}"']
@@ -760,6 +1021,12 @@ def export_quint(m: Any) -> str:
                 stmts.append(f"    res_{r} > 0")
                 stmts.append(f"    res_{r}' = res_{r} - 1")
                 touched.add(f"res_{r}")
+            for vn, raw_eff in (t.effects or {}).items():
+                if vn in var_specs:
+                    stmt = _format_var_effect_quint(vn, raw_eff)
+                    if stmt:
+                        stmts.append(f"    {stmt}")
+                        touched.add(vn)
             for uv in all_vars:
                 if uv not in touched:
                     stmts.append(f"    {uv}' = {uv}")

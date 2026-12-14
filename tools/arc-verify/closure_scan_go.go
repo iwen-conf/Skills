@@ -1,0 +1,964 @@
+package main
+
+import (
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// closureRawAction 描述单个业务函数体内按源码顺序采集的调用、事务、数据读写或事件动作
+type closureRawAction struct {
+	// Kind 动作类别（call | tx_enter | tx_exit | db_access | event_emit | async_spawn | external_rpc | rollback | unresolved）
+	Kind string
+	// Line 源码行号
+	Line int
+	// File 源码相对路径
+	File string
+	// CallTargetKey 静态解析出的目标函数全局键
+	CallTargetKey string
+	// CallExpr 原始调用表达式摘要
+	CallExpr string
+	// EdgeKind 边类型（SYNC_CALL | CONTRACT_DISPATCH | ASYNC_EVENT | MQ_WORKER）
+	EdgeKind string
+	// UsesTxVar 是否传递或使用当前活跃事务上下文/句柄
+	UsesTxVar bool
+	// ExplicitNewTx 是否显式脱离外层事务新开独立事务
+	ExplicitNewTx bool
+	// TxManagerKind 事务管理器类型标识
+	TxManagerKind string
+	// TxGroupLocalID 当前函数内局部事务块标识
+	TxGroupLocalID string
+	// DBAccess 数据库/锁/配额读写明细
+	DBAccess DBStateAccess
+	// EventName 派发的领域事件或消息主题名
+	EventName string
+	// RollbackLabel 异常返回或回滚出口标签
+	RollbackLabel string
+	// UnresolvedReason 动态派发无法唯一消解的原因
+	UnresolvedReason string
+	// Candidates 动态派发探测到的候选实现符号列表
+	Candidates []string
+}
+
+// closureFuncMeta 描述仓库中单个业务函数或方法的统一静态元数据
+type closureFuncMeta struct {
+	// Key 全局唯一函数键
+	Key string
+	// Symbol 人类可读符号名
+	Symbol string
+	// ShortName 函数或方法短名
+	ShortName string
+	// ReceiverType 接收者结构体名（顶层函数为空）
+	ReceiverType string
+	// PackageDir 所在包相对目录
+	PackageDir string
+	// PackageName 所在包名
+	PackageName string
+	// Layer 推断出的架构分层
+	Layer string
+	// Language 源码语言（go | typescript | python）
+	Language string
+	// File 源码相对路径
+	File string
+	// Line 定义起始行号
+	Line int
+	// Actions 按真实语句先后顺序提取的内部动作列表
+	Actions []closureRawAction
+}
+
+// closureEntrySeed 描述从源码中识别出的单个 API、RPC、Worker 或处理器入口种子
+type closureEntrySeed struct {
+	// EntryID 入口稳定唯一标识
+	EntryID string
+	// Category 入口类别（http_api | grpc_rpc | handler_func | async_worker）
+	Category string
+	// Method HTTP 方法或 RPC/函数标记
+	Method string
+	// Route 路由路径或 RPC 名
+	Route string
+	// HandlerKey 绑定的处理函数全局键
+	HandlerKey string
+	// HandlerSymbol 绑定的处理函数可读符号名
+	HandlerSymbol string
+	// Language 入口语言
+	Language string
+	// File 声明文件相对路径
+	File string
+	// Line 声明行号
+	Line int
+}
+
+// closureRepoGraph 汇总全仓 Go/TS/Python 函数、API 入口与异步事件订阅关系图
+type closureRepoGraph struct {
+	// Funcs 全局函数键到元数据的映射
+	Funcs map[string]*closureFuncMeta
+	// Entries 发现的全部 API/RPC/Worker 入口列表
+	Entries []closureEntrySeed
+	// EventSubscribers 归一化事件/主题名到订阅函数键列表的映射
+	EventSubscribers map[string][]string
+}
+
+// goStructInfo 描述 Go 结构体字段名到类型名的映射与方法集合
+type goStructInfo struct {
+	// PkgDir 包相对目录
+	PkgDir string
+	// PkgName 包名
+	PkgName string
+	// Name 结构体名
+	Name string
+	// Fields 字段名到声明类型字符串的映射
+	Fields map[string]string
+	// Methods 方法名到函数全局键的映射
+	Methods map[string]string
+}
+
+// goInterfaceInfo 描述 Go 接口的方法签名名集合
+type goInterfaceInfo struct {
+	// PkgDir 包相对目录
+	PkgDir string
+	// PkgName 包名
+	PkgName string
+	// Name 接口名
+	Name string
+	// Methods 接口声明的方法名集合
+	Methods map[string]bool
+}
+
+// goFileIndex 保存单个已解析 Go 文件的语法树、导入别名与常量字符串表
+type goFileIndex struct {
+	// Rel 相对路径
+	Rel string
+	// PkgDir 所在目录
+	PkgDir string
+	// PkgName 包名
+	PkgName string
+	// File 解析后的 AST 根节点
+	File *ast.File
+	// Imports 导入别名到导入路径的映射
+	Imports map[string]string
+	// StringConsts 包内字符串常量映射
+	StringConsts map[string]string
+}
+
+// goRepoASTIndex 保存整个 Go 仓库的 AST 类型、接口、装配绑定与函数体索引
+type goRepoASTIndex struct {
+	// Fset 语法树文件位置集
+	Fset *token.FileSet
+	// Files 全部非测试 Go 文件索引列表
+	Files []*goFileIndex
+	// PkgConsts 按包目录汇总的字符串常量表
+	PkgConsts map[string]map[string]string
+	// Structs 结构体全名（pkgDir.Name）到元数据映射
+	Structs map[string]*goStructInfo
+	// StructsByShort 结构体短名到全名列表的映射
+	StructsByShort map[string][]string
+	// Interfaces 接口全名（pkgDir.Name）到元数据映射
+	Interfaces map[string]*goInterfaceInfo
+	// InterfacesByShort 接口短名到全名列表的映射
+	InterfacesByShort map[string][]string
+	// Funcs 函数全局键到 AST 声明的映射
+	Funcs map[string]*ast.FuncDecl
+	// FuncFiles 函数全局键到所属文件索引的映射
+	FuncFiles map[string]*goFileIndex
+	// FuncMeta 函数全局键到统一元数据的映射
+	FuncMeta map[string]*closureFuncMeta
+	// WireIfaceImpls 构造器或 wire 显式绑定的接口全名到具体结构体全名列表映射
+	WireIfaceImpls map[string][]string
+	// WireFieldImpls 结构体字段（structKey.field）到显式注入具体结构体全名的映射
+	WireFieldImpls map[string][]string
+}
+
+// populateGoClosureGraph 使用 go/ast 深度扫描 Go 路由、Controller、Contract/wire、TxManager、Repo 与领域事件
+// 请求体
+// absRoot 仓库绝对路径
+// graph 待填充的跨语言统一闭包图
+// 响应体
+// err 目录遍历错误
+func populateGoClosureGraph(absRoot string, graph *closureRepoGraph) error {
+	// 1. 解析全部非测试 .go 文件并构建包常量、结构体、接口与函数声明索引
+	idx := &goRepoASTIndex{
+		Fset:              token.NewFileSet(),
+		PkgConsts:         map[string]map[string]string{},
+		Structs:           map[string]*goStructInfo{},
+		StructsByShort:    map[string][]string{},
+		Interfaces:        map[string]*goInterfaceInfo{},
+		InterfacesByShort: map[string][]string{},
+		Funcs:             map[string]*ast.FuncDecl{},
+		FuncFiles:         map[string]*goFileIndex{},
+		FuncMeta:          map[string]*closureFuncMeta{},
+		WireIfaceImpls:    map[string][]string{},
+		WireFieldImpls:    map[string][]string{},
+	}
+	err := filepath.WalkDir(absRoot, func(path string, d fs.DirEntry, werr error) error {
+		if werr != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if path != absRoot && (wsIgnoreDirs[d.Name()] || d.Name() == "archive" || strings.HasPrefix(d.Name(), ".")) {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		rel, rerr := filepath.Rel(absRoot, path)
+		if rerr != nil {
+			return nil
+		}
+		rel = filepath.ToSlash(rel)
+		if !strings.HasSuffix(rel, ".go") || strings.HasSuffix(rel, "_test.go") {
+			return nil
+		}
+		raw, rErr := os.ReadFile(path)
+		if rErr != nil || len(raw) > 2<<20 {
+			return nil
+		}
+		parsed, pErr := parser.ParseFile(idx.Fset, path, raw, 0)
+		if pErr != nil {
+			return nil
+		}
+		pkgDir := filepath.ToSlash(filepath.Dir(rel))
+		if pkgDir == "." {
+			pkgDir = ""
+		}
+		fi := &goFileIndex{
+			Rel:          rel,
+			PkgDir:       pkgDir,
+			PkgName:      parsed.Name.Name,
+			File:         parsed,
+			Imports:      map[string]string{},
+			StringConsts: map[string]string{},
+		}
+		for _, imp := range parsed.Imports {
+			impPath := strings.Trim(imp.Path.Value, `"`)
+			alias := filepath.Base(impPath)
+			if imp.Name != nil && imp.Name.Name != "_" && imp.Name.Name != "." {
+				alias = imp.Name.Name
+			}
+			fi.Imports[alias] = impPath
+		}
+		idx.Files = append(idx.Files, fi)
+		if idx.PkgConsts[pkgDir] == nil {
+			idx.PkgConsts[pkgDir] = map[string]string{}
+		}
+		idx.collectFileDeclarations(fi)
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if len(idx.Files) == 0 {
+		return nil
+	}
+
+	// 2. 提取 New*/Init* 与 internal/wire 构造器绑定，消除接口到具体实现的静态歧义
+	idx.collectWireAndConstructorBindings()
+
+	// 3. 逐函数按真实语句先后顺序提取调用边、TxManager 作用域、DB/CAS 读写、事件派发与回滚分支
+	for key, fn := range idx.Funcs {
+		fi := idx.FuncFiles[key]
+		meta := idx.FuncMeta[key]
+		if fn.Body != nil {
+			idx.analyzeGoFuncBody(fi, fn, meta, graph)
+		}
+		graph.Funcs[key] = meta
+	}
+
+	// 4. 识别 HTTP 路由注册、gRPC 服务注册及领域事件消费者订阅关系
+	idx.collectGoRoutesAndSubscribers(graph)
+	return nil
+}
+
+// collectFileDeclarations 从单个 Go AST 文件提取常量、结构体字段、接口方法集与函数签名
+// 请求体
+// fi 单文件 AST 索引指针
+// 响应体
+// 无
+func (idx *goRepoASTIndex) collectFileDeclarations(fi *goFileIndex) {
+	// 1. 遍历顶层声明收集字符串常量、类型定义与函数/方法签名
+	for _, decl := range fi.File.Decls {
+		switch d := decl.(type) {
+		case *ast.GenDecl:
+			for _, spec := range d.Specs {
+				switch s := spec.(type) {
+				case *ast.ValueSpec:
+					for i, name := range s.Names {
+						if i < len(s.Values) {
+							if lit, ok := evalStaticGoString(s.Values[i], idx.PkgConsts[fi.PkgDir]); ok {
+								fi.StringConsts[name.Name] = lit
+								idx.PkgConsts[fi.PkgDir][name.Name] = lit
+							}
+						}
+					}
+				case *ast.TypeSpec:
+					fullKey := goQualifiedKey(fi.PkgDir, s.Name.Name)
+					switch t := s.Type.(type) {
+					case *ast.StructType:
+						st := idx.ensureStruct(fi.PkgDir, fi.PkgName, s.Name.Name)
+						if t.Fields != nil {
+							for _, field := range t.Fields.List {
+								typeStr := goExprTypeName(field.Type)
+								if len(field.Names) == 0 {
+									st.Fields[baseTypeName(typeStr)] = typeStr
+									continue
+								}
+								for _, fn := range field.Names {
+									st.Fields[fn.Name] = typeStr
+								}
+							}
+						}
+					case *ast.InterfaceType:
+						iface := &goInterfaceInfo{
+							PkgDir:  fi.PkgDir,
+							PkgName: fi.PkgName,
+							Name:    s.Name.Name,
+							Methods: map[string]bool{},
+						}
+						if t.Methods != nil {
+							for _, m := range t.Methods.List {
+								for _, mn := range m.Names {
+									iface.Methods[mn.Name] = true
+								}
+							}
+						}
+						idx.Interfaces[fullKey] = iface
+						idx.InterfacesByShort[s.Name.Name] = appendUniqueStr(idx.InterfacesByShort[s.Name.Name], fullKey)
+					}
+				}
+			}
+		case *ast.FuncDecl:
+			recvType := ""
+			if d.Recv != nil && len(d.Recv.List) > 0 {
+				recvType = baseTypeName(goExprTypeName(d.Recv.List[0].Type))
+			}
+			key := goFuncKey(fi.PkgDir, recvType, d.Name.Name)
+			symbol := goFuncSymbol(fi.PkgName, recvType, d.Name.Name)
+			line := idx.Fset.Position(d.Pos()).Line
+			meta := &closureFuncMeta{
+				Key:          key,
+				Symbol:       symbol,
+				ShortName:    d.Name.Name,
+				ReceiverType: recvType,
+				PackageDir:   fi.PkgDir,
+				PackageName:  fi.PkgName,
+				Layer:        inferGoLayer(fi.Rel, fi.PkgName, recvType, d.Name.Name),
+				Language:     "go",
+				File:         fi.Rel,
+				Line:         line,
+			}
+			idx.Funcs[key] = d
+			idx.FuncFiles[key] = fi
+			idx.FuncMeta[key] = meta
+			if recvType != "" {
+				st := idx.ensureStruct(fi.PkgDir, fi.PkgName, recvType)
+				st.Methods[d.Name.Name] = key
+			}
+		}
+	}
+}
+
+// ensureStruct 获取或初始化指定包与名称的结构体元数据条目
+// 请求体
+// pkgDir 包相对目录
+// pkgName 包名
+// name 结构体名
+// 响应体
+// st 结构体元数据指针
+func (idx *goRepoASTIndex) ensureStruct(pkgDir, pkgName, name string) *goStructInfo {
+	// 1. 按全名查找结构体，不存在则创建并登记短名索引
+	fullKey := goQualifiedKey(pkgDir, name)
+	if st, ok := idx.Structs[fullKey]; ok {
+		return st
+	}
+	st := &goStructInfo{
+		PkgDir:  pkgDir,
+		PkgName: pkgName,
+		Name:    name,
+		Fields:  map[string]string{},
+		Methods: map[string]string{},
+	}
+	idx.Structs[fullKey] = st
+	idx.StructsByShort[name] = appendUniqueStr(idx.StructsByShort[name], fullKey)
+	return st
+}
+
+// collectWireAndConstructorBindings 扫描 New*/Init* 构造函数提取接口实现绑定与字段装配注入关系
+// 请求体
+// 无
+// 响应体
+// 无
+func (idx *goRepoASTIndex) collectWireAndConstructorBindings() {
+	// 1. 第一遍：记录构造函数返回接口时对应的具体结构体字面量
+	ctorReturnStruct := map[string]string{}
+	for key, fn := range idx.Funcs {
+		if fn.Body == nil || fn.Recv != nil {
+			continue
+		}
+		fi := idx.FuncFiles[key]
+		retStruct := idx.detectReturnedStructKey(fi, fn)
+		if retStruct != "" {
+			ctorReturnStruct[key] = retStruct
+			ctorReturnStruct[fi.PkgName+"."+fn.Name.Name] = retStruct
+		}
+		if fn.Type.Results == nil || len(fn.Type.Results.List) == 0 || retStruct == "" {
+			continue
+		}
+		retTypeStr := goExprTypeName(fn.Type.Results.List[0].Type)
+		if ifaceKey := idx.resolveInterfaceKey(fi, retTypeStr); ifaceKey != "" {
+			idx.WireIfaceImpls[ifaceKey] = appendUniqueStr(idx.WireIfaceImpls[ifaceKey], retStruct)
+		}
+	}
+
+	// 2. 第二遍：扫描结构体字面量与 wire 装配函数，把实参构造出的具体类型绑定到父结构体字段
+	for key, fn := range idx.Funcs {
+		if fn.Body == nil {
+			continue
+		}
+		fi := idx.FuncFiles[key]
+		localTypes := map[string]string{}
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			switch node := n.(type) {
+			case *ast.AssignStmt:
+				for i, lhs := range node.Lhs {
+					ident, ok := lhs.(*ast.Ident)
+					if !ok || i >= len(node.Rhs) {
+						continue
+					}
+					if sk := idx.resolveExprConcreteStruct(fi, node.Rhs[i], localTypes, ctorReturnStruct); sk != "" {
+						localTypes[ident.Name] = sk
+					}
+				}
+			case *ast.CompositeLit:
+				parentType := goExprTypeName(node.Type)
+				parentKey := idx.resolveStructKey(fi, parentType)
+				if parentKey == "" {
+					return true
+				}
+				for _, elt := range node.Elts {
+					kv, ok := elt.(*ast.KeyValueExpr)
+					if !ok {
+						continue
+					}
+					fieldIdent, ok := kv.Key.(*ast.Ident)
+					if !ok {
+						continue
+					}
+					valStruct := idx.resolveExprConcreteStruct(fi, kv.Value, localTypes, ctorReturnStruct)
+					if valStruct != "" {
+						fk := parentKey + "." + fieldIdent.Name
+						idx.WireFieldImpls[fk] = appendUniqueStr(idx.WireFieldImpls[fk], valStruct)
+					}
+				}
+			}
+			return true
+		})
+	}
+}
+
+// detectReturnedStructKey 识别构造函数体 return 语句返回的具体结构体全名
+// 请求体
+// fi 所属文件索引
+// fn 函数 AST 声明
+// 响应体
+// structKey 命中的结构体全名（未命中为空）
+func (idx *goRepoASTIndex) detectReturnedStructKey(fi *goFileIndex, fn *ast.FuncDecl) string {
+	// 1. 扫描函数体内 return &StructName{} 或 return StructName{} 语句
+	var found string
+	ast.Inspect(fn.Body, func(n ast.Node) bool {
+		if found != "" {
+			return false
+		}
+		ret, ok := n.(*ast.ReturnStmt)
+		if !ok || len(ret.Results) == 0 {
+			return true
+		}
+		expr := ret.Results[0]
+		if ue, ok := expr.(*ast.UnaryExpr); ok {
+			expr = ue.X
+		}
+		if cl, ok := expr.(*ast.CompositeLit); ok {
+			found = idx.resolveStructKey(fi, goExprTypeName(cl.Type))
+		}
+		return true
+	})
+	return found
+}
+
+// resolveExprConcreteStruct 推导表达式对应的具体结构体全名（用于 wire 依赖注入消歧）
+// 请求体
+// fi 所属文件索引
+// expr 表达式节点
+// localTypes 当前函数局部变量到具体结构体全名的映射
+// ctorReturnStruct 已知构造函数到返回结构体全名的映射
+// 响应体
+// structKey 具体结构体全名（无法确定为空）
+func (idx *goRepoASTIndex) resolveExprConcreteStruct(
+	fi *goFileIndex,
+	expr ast.Expr,
+	localTypes map[string]string,
+	ctorReturnStruct map[string]string,
+) string {
+	// 1. 依次处理取址字面量、局部变量与构造函数调用表达式
+	if ue, ok := expr.(*ast.UnaryExpr); ok {
+		expr = ue.X
+	}
+	switch e := expr.(type) {
+	case *ast.CompositeLit:
+		return idx.resolveStructKey(fi, goExprTypeName(e.Type))
+	case *ast.Ident:
+		return localTypes[e.Name]
+	case *ast.CallExpr:
+		switch fun := e.Fun.(type) {
+		case *ast.Ident:
+			k := goFuncKey(fi.PkgDir, "", fun.Name)
+			if sk, ok := ctorReturnStruct[k]; ok {
+				return sk
+			}
+		case *ast.SelectorExpr:
+			if xIdent, ok := fun.X.(*ast.Ident); ok {
+				if sk, ok := ctorReturnStruct[xIdent.Name+"."+fun.Sel.Name]; ok {
+					return sk
+				}
+				if targetDir := idx.resolveImportDir(fi, xIdent.Name); targetDir != "" {
+					k := goFuncKey(targetDir, "", fun.Sel.Name)
+					if sk, ok := ctorReturnStruct[k]; ok {
+						return sk
+					}
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// goWalkContext 跟踪单个 Go 函数体内语句遍历时的局部变量、活跃事务上下文与异步状态
+type goWalkContext struct {
+	// Fi 所属文件索引
+	Fi *goFileIndex
+	// Meta 当前函数元数据指针
+	Meta *closureFuncMeta
+	// RecvVar 接收者变量名
+	RecvVar string
+	// RecvStructKey 接收者结构体全名
+	RecvStructKey string
+	// LocalVars 局部变量名到类型字符串的映射
+	LocalVars map[string]string
+	// LocalStrings 局部变量名到静态 SQL/字符串值的映射
+	LocalStrings map[string]string
+	// ActiveTxVar 当前活跃事务上下文或句柄变量名
+	ActiveTxVar string
+	// ActiveTxGroup 当前局部事务块 ID
+	ActiveTxGroup string
+	// TxSeq 局部事务块自增序号
+	TxSeq int
+	// Graph 统一闭包图指针
+	Graph *closureRepoGraph
+}
+
+// analyzeGoFuncBody 按语句执行先后顺序分析单个 Go 函数体内的事务、调用、SQL 与回滚分支
+// 请求体
+// fi 所属文件索引
+// fn 函数 AST 声明
+// meta 当前函数元数据指针
+// graph 统一闭包图指针
+// 响应体
+// 无
+func (idx *goRepoASTIndex) analyzeGoFuncBody(fi *goFileIndex, fn *ast.FuncDecl, meta *closureFuncMeta, graph *closureRepoGraph) {
+	// 1. 初始化接收者与形参类型上下文
+	wctx := &goWalkContext{
+		Fi:           fi,
+		Meta:         meta,
+		LocalVars:    map[string]string{},
+		LocalStrings: map[string]string{},
+		Graph:        graph,
+	}
+	if fn.Recv != nil && len(fn.Recv.List) > 0 {
+		recvType := goExprTypeName(fn.Recv.List[0].Type)
+		wctx.RecvStructKey = idx.resolveStructKey(fi, recvType)
+		if len(fn.Recv.List[0].Names) > 0 {
+			wctx.RecvVar = fn.Recv.List[0].Names[0].Name
+			wctx.LocalVars[wctx.RecvVar] = recvType
+		}
+	}
+	if fn.Type.Params != nil {
+		for _, p := range fn.Type.Params.List {
+			pType := goExprTypeName(p.Type)
+			for _, pn := range p.Names {
+				wctx.LocalVars[pn.Name] = pType
+			}
+		}
+	}
+	// 2. 按源码执行先后顺序递归遍历函数体语句列表
+	idx.walkGoStmtList(fn.Body.List, wctx)
+}
+
+// walkGoStmtList 按顺序遍历 Go 语句切片，提取事务闭包、DB 读写、下游调用、事件派发与异常回滚
+// 请求体
+// stmts 语句切片
+// wctx 遍历上下文指针
+// 响应体
+// 无
+func (idx *goRepoASTIndex) walkGoStmtList(stmts []ast.Stmt, wctx *goWalkContext) {
+	// 1. 逐条按语句先后顺序解析并记录动作
+	for _, stmt := range stmts {
+		switch s := stmt.(type) {
+		case *ast.BlockStmt:
+			idx.walkGoStmtList(s.List, wctx)
+		case *ast.AssignStmt:
+			idx.handleGoAssignStmt(s, wctx)
+		case *ast.DeclStmt:
+			if gd, ok := s.Decl.(*ast.GenDecl); ok {
+				for _, sp := range gd.Specs {
+					if vs, ok := sp.(*ast.ValueSpec); ok {
+						tName := ""
+						if vs.Type != nil {
+							tName = goExprTypeName(vs.Type)
+						}
+						for i, name := range vs.Names {
+							if tName != "" {
+								wctx.LocalVars[name.Name] = tName
+							}
+							if i < len(vs.Values) {
+								if lit, ok := evalStaticGoString(vs.Values[i], idx.mergeConsts(wctx)); ok {
+									wctx.LocalStrings[name.Name] = lit
+								}
+								idx.inspectGoExprForActions(vs.Values[i], wctx)
+							}
+						}
+					}
+				}
+			}
+		case *ast.ExprStmt:
+			idx.inspectGoExprForActions(s.X, wctx)
+		case *ast.IfStmt:
+			if s.Init != nil {
+				idx.walkGoStmtList([]ast.Stmt{s.Init}, wctx)
+			}
+			idx.inspectGoExprForActions(s.Cond, wctx)
+			if s.Body != nil {
+				idx.walkGoStmtList(s.Body.List, wctx)
+			}
+			if s.Else != nil {
+				idx.walkGoStmtList([]ast.Stmt{s.Else}, wctx)
+			}
+		case *ast.ForStmt:
+			if s.Init != nil {
+				idx.walkGoStmtList([]ast.Stmt{s.Init}, wctx)
+			}
+			if s.Body != nil {
+				idx.walkGoStmtList(s.Body.List, wctx)
+			}
+		case *ast.RangeStmt:
+			idx.inspectGoExprForActions(s.X, wctx)
+			if s.Body != nil {
+				idx.walkGoStmtList(s.Body.List, wctx)
+			}
+		case *ast.SwitchStmt:
+			if s.Init != nil {
+				idx.walkGoStmtList([]ast.Stmt{s.Init}, wctx)
+			}
+			if s.Body != nil {
+				for _, cl := range s.Body.List {
+					if cc, ok := cl.(*ast.CaseClause); ok {
+						idx.walkGoStmtList(cc.Body, wctx)
+					}
+				}
+			}
+		case *ast.GoStmt:
+			line := idx.Fset.Position(s.Pos()).Line
+			wctx.Meta.Actions = append(wctx.Meta.Actions, closureRawAction{
+				Kind:          "async_spawn",
+				Line:          line,
+				File:          wctx.Fi.Rel,
+				CallExpr:      "go " + goShortExpr(s.Call.Fun),
+				TxManagerKind: "goroutine",
+			})
+			// 协程异步执行脱离当前 DB 事务上下文
+			asyncCtx := *wctx
+			asyncCtx.ActiveTxVar = ""
+			asyncCtx.ActiveTxGroup = ""
+			if fl, ok := s.Call.Fun.(*ast.FuncLit); ok && fl.Body != nil {
+				idx.walkGoStmtList(fl.Body.List, &asyncCtx)
+			} else {
+				idx.inspectGoExprForActions(s.Call, &asyncCtx)
+			}
+		case *ast.DeferStmt:
+			idx.inspectGoExprForActions(s.Call, wctx)
+		case *ast.ReturnStmt:
+			idx.handleGoReturnStmt(s, wctx)
+		}
+	}
+}
+
+// handleGoAssignStmt 处理赋值语句中的字符串常量、变量类型绑定、BeginTx 事务开启与调用动作
+// 请求体
+// s 赋值语句 AST 节点
+// wctx 遍历上下文指针
+// 响应体
+// 无
+func (idx *goRepoASTIndex) handleGoAssignStmt(s *ast.AssignStmt, wctx *goWalkContext) {
+	// 1. 检测静态 SQL 字符串赋值与 BeginTx 事务句柄赋值，并扫描右侧调用表达式
+	for i, rhs := range s.Rhs {
+		if i < len(s.Lhs) {
+			if ident, ok := s.Lhs[i].(*ast.Ident); ok && ident.Name != "_" {
+				if lit, ok := evalStaticGoString(rhs, idx.mergeConsts(wctx)); ok {
+					wctx.LocalStrings[ident.Name] = lit
+				}
+				if call, ok := rhs.(*ast.CallExpr); ok {
+					selName := goCallMethodName(call)
+					if selName == "BeginTx" || selName == "Begin" {
+						wctx.TxSeq++
+						groupID := fmt.Sprintf("local_tx_%d", wctx.TxSeq)
+						wctx.ActiveTxVar = ident.Name
+						wctx.ActiveTxGroup = groupID
+						wctx.Meta.Actions = append(wctx.Meta.Actions, closureRawAction{
+							Kind:           "tx_enter",
+							Line:           idx.Fset.Position(call.Pos()).Line,
+							File:           wctx.Fi.Rel,
+							CallExpr:       goShortExpr(call.Fun),
+							TxManagerKind:  "sql." + selName,
+							TxGroupLocalID: groupID,
+						})
+						continue
+					}
+				}
+			}
+		}
+		idx.inspectGoExprForActions(rhs, wctx)
+	}
+}
+
+// handleGoReturnStmt 从 return 语句中提取错误与回滚分支标识（如 ErrInsufficientFunds / ErrStateConflict）
+// 请求体
+// s return 语句节点
+// wctx 遍历上下文指针
+// 响应体
+// 无
+func (idx *goRepoASTIndex) handleGoReturnStmt(s *ast.ReturnStmt, wctx *goWalkContext) {
+	// 1. 先检查返回表达式中的调用，再提取具名业务错误常量或回滚语义
+	line := idx.Fset.Position(s.Pos()).Line
+	for _, res := range s.Results {
+		idx.inspectGoExprForActions(res, wctx)
+		if label := extractGoErrorLabel(res); label != "" {
+			wctx.Meta.Actions = append(wctx.Meta.Actions, closureRawAction{
+				Kind:           "rollback",
+				Line:           line,
+				File:           wctx.Fi.Rel,
+				RollbackLabel:  label,
+				UsesTxVar:      wctx.ActiveTxGroup != "",
+				TxGroupLocalID: wctx.ActiveTxGroup,
+			})
+		}
+	}
+}
+
+// inspectGoExprForActions 检查单个表达式内的调用链、TxManager 闭包、SQL 读写与事件派发
+// 请求体
+// expr 表达式节点
+// wctx 遍历上下文指针
+// 响应体
+// 无
+func (idx *goRepoASTIndex) inspectGoExprForActions(expr ast.Expr, wctx *goWalkContext) {
+	// 1. 递归定位所有函数调用表达式并按语义分派处理
+	if expr == nil {
+		return
+	}
+	switch e := expr.(type) {
+	case *ast.CallExpr:
+		idx.handleGoCallExpr(e, wctx)
+	case *ast.UnaryExpr:
+		idx.inspectGoExprForActions(e.X, wctx)
+	case *ast.BinaryExpr:
+		idx.inspectGoExprForActions(e.X, wctx)
+		idx.inspectGoExprForActions(e.Y, wctx)
+	case *ast.ParenExpr:
+		idx.inspectGoExprForActions(e.X, wctx)
+	case *ast.CompositeLit:
+		for _, elt := range e.Elts {
+			if kv, ok := elt.(*ast.KeyValueExpr); ok {
+				idx.inspectGoExprForActions(kv.Value, wctx)
+			} else {
+				idx.inspectGoExprForActions(elt, wctx)
+			}
+		}
+	}
+}
+
+// handleGoCallExpr 分类处理 Go 函数调用（TxManager 闭包、Commit/Rollback、errgroup、SQL/ORM、事件派发与业务调用）
+// 请求体
+// call 调用表达式 AST 节点
+// wctx 遍历上下文指针
+// 响应体
+// 无
+func (idx *goRepoASTIndex) handleGoCallExpr(call *ast.CallExpr, wctx *goWalkContext) {
+	// 1. 识别方法名、源码行号及是否涉及当前事务句柄
+	line := idx.Fset.Position(call.Pos()).Line
+	method := goCallMethodName(call)
+	callStr := goShortExpr(call.Fun)
+	usesTx := idx.callUsesActiveTx(call, wctx)
+
+	// 2. 识别闭包型事务管理器（WithTx / InTx / WithinTx / RunInTx / Transaction / BeginFunc）
+	if isGoTxClosureMethod(method) {
+		var funcLit *ast.FuncLit
+		for _, arg := range call.Args {
+			if fl, ok := arg.(*ast.FuncLit); ok {
+				funcLit = fl
+				break
+			}
+		}
+		if funcLit != nil && funcLit.Body != nil {
+			joinedOuter := wctx.ActiveTxGroup != "" && usesTx
+			prevTxVar := wctx.ActiveTxVar
+			prevTxGroup := wctx.ActiveTxGroup
+			if !joinedOuter {
+				wctx.TxSeq++
+				wctx.ActiveTxGroup = fmt.Sprintf("local_tx_%d", wctx.TxSeq)
+				explicitNew := prevTxGroup != ""
+				wctx.Meta.Actions = append(wctx.Meta.Actions, closureRawAction{
+					Kind:           "tx_enter",
+					Line:           line,
+					File:           wctx.Fi.Rel,
+					CallExpr:       callStr,
+					ExplicitNewTx:  explicitNew,
+					TxManagerKind:  callStr,
+					TxGroupLocalID: wctx.ActiveTxGroup,
+				})
+			}
+			if funcLit.Type.Params != nil && len(funcLit.Type.Params.List) > 0 && len(funcLit.Type.Params.List[0].Names) > 0 {
+				wctx.ActiveTxVar = funcLit.Type.Params.List[0].Names[0].Name
+			}
+			idx.walkGoStmtList(funcLit.Body.List, wctx)
+			if !joinedOuter {
+				wctx.Meta.Actions = append(wctx.Meta.Actions, closureRawAction{
+					Kind:           "tx_exit",
+					Line:           idx.Fset.Position(funcLit.End()).Line,
+					File:           wctx.Fi.Rel,
+					CallExpr:       callStr,
+					TxGroupLocalID: wctx.ActiveTxGroup,
+				})
+			}
+			wctx.ActiveTxVar = prevTxVar
+			wctx.ActiveTxGroup = prevTxGroup
+			return
+		}
+	}
+
+	// 3. 识别显式 Commit / Rollback 边界
+	if method == "Commit" && wctx.ActiveTxGroup != "" {
+		wctx.Meta.Actions = append(wctx.Meta.Actions, closureRawAction{
+			Kind:           "tx_exit",
+			Line:           line,
+			File:           wctx.Fi.Rel,
+			CallExpr:       callStr,
+			TxGroupLocalID: wctx.ActiveTxGroup,
+		})
+		wctx.ActiveTxVar = ""
+		wctx.ActiveTxGroup = ""
+		return
+	}
+	if method == "Rollback" {
+		wctx.Meta.Actions = append(wctx.Meta.Actions, closureRawAction{
+			Kind:           "rollback",
+			Line:           line,
+			File:           wctx.Fi.Rel,
+			RollbackLabel:  "tx_rollback",
+			UsesTxVar:      wctx.ActiveTxGroup != "",
+			TxGroupLocalID: wctx.ActiveTxGroup,
+		})
+		return
+	}
+
+	// 4. 识别 errgroup.Go / workerPool.Submit 等异步任务派发
+	if (method == "Go" || method == "Submit") && len(call.Args) > 0 {
+		if fl, ok := call.Args[0].(*ast.FuncLit); ok && fl.Body != nil {
+			wctx.Meta.Actions = append(wctx.Meta.Actions, closureRawAction{
+				Kind:          "async_spawn",
+				Line:          line,
+				File:          wctx.Fi.Rel,
+				CallExpr:      callStr,
+				TxManagerKind: callStr,
+			})
+			asyncCtx := *wctx
+			asyncCtx.ActiveTxVar = ""
+			asyncCtx.ActiveTxGroup = ""
+			idx.walkGoStmtList(fl.Body.List, &asyncCtx)
+			return
+		}
+	}
+
+	// 5. 识别领域事件/消息队列派发（Publish / Emit / Dispatch / Produce / SendEvent）
+	if isEventEmitMethod(method) && !isLoggingOrHTTPWriteCall(callStr) {
+		evName := idx.extractGoEmittedEventName(call, wctx)
+		if evName != "" {
+			wctx.Meta.Actions = append(wctx.Meta.Actions, closureRawAction{
+				Kind:           "event_emit",
+				Line:           line,
+				File:           wctx.Fi.Rel,
+				CallExpr:       callStr,
+				EventName:      evName,
+				UsesTxVar:      usesTx,
+				TxGroupLocalID: wctx.ActiveTxGroup,
+			})
+			return
+		}
+	}
+
+	// 6. 识别 SQL / ORM / Redis 锁与配额读写动作
+	if accesses := idx.extractGoCallDBAccesses(call, wctx, line); len(accesses) > 0 {
+		for _, acc := range accesses {
+			wctx.Meta.Actions = append(wctx.Meta.Actions, closureRawAction{
+				Kind:           "db_access",
+				Line:           line,
+				File:           wctx.Fi.Rel,
+				CallExpr:       callStr,
+				UsesTxVar:      usesTx || wctx.ActiveTxGroup != "",
+				TxGroupLocalID: wctx.ActiveTxGroup,
+				DBAccess:       acc,
+			})
+		}
+		return
+	}
+
+	// 7. 尝试静态解析下游业务调用（结构体方法、Contract/Repo 接口实现或包内函数）
+	resolvedKey, edgeKind, unresolvedReason, candidates, isExtRPC := idx.resolveGoCallTarget(call, wctx)
+	if isExtRPC {
+		wctx.Meta.Actions = append(wctx.Meta.Actions, closureRawAction{
+			Kind:           "external_rpc",
+			Line:           line,
+			File:           wctx.Fi.Rel,
+			CallExpr:       callStr,
+			UsesTxVar:      usesTx,
+			TxGroupLocalID: wctx.ActiveTxGroup,
+		})
+		return
+	}
+	if unresolvedReason != "" {
+		wctx.Meta.Actions = append(wctx.Meta.Actions, closureRawAction{
+			Kind:             "unresolved",
+			Line:             line,
+			File:             wctx.Fi.Rel,
+			CallExpr:         callStr,
+			UnresolvedReason: unresolvedReason,
+			Candidates:       candidates,
+			UsesTxVar:        usesTx,
+			TxGroupLocalID:   wctx.ActiveTxGroup,
+		})
+		return
+	}
+	if resolvedKey != "" {
+		wctx.Meta.Actions = append(wctx.Meta.Actions, closureRawAction{
+			Kind:           "call",
+			Line:           line,
+			File:           wctx.Fi.Rel,
+			CallTargetKey:  resolvedKey,
+			CallExpr:       callStr,
+			EdgeKind:       edgeKind,
+			UsesTxVar:      usesTx || (wctx.ActiveTxGroup != "" && !callUsesBackgroundCtx(call)),
+			ExplicitNewTx:  wctx.ActiveTxGroup != "" && callUsesBackgroundCtx(call),
+			TxGroupLocalID: wctx.ActiveTxGroup,
+		})
+	}
+}

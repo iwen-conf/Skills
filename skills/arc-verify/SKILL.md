@@ -1,7 +1,7 @@
 ---
 name: arc-verify
 metadata:
-  version: 9.6.0
+  version: 9.7.0
 description: "34-check polyglot verification (--profile fast|standard|deep, audit-tests, property test), implicit invariants TLA+/Quint proofs & counterexamples, and 6D Storyline E2E in .arc/arc.db. Triggers: 写测试, 覆盖率, 历史Bug转属性测试, 隐式不变量, 形式化验证, 反例搜索, 端到端回归."
 ---
 
@@ -27,7 +27,7 @@ Load `references/code-testing-catalog.md` and `references/cheatsheet.md`:
 
 Load `references/formal-and-conformance.md`:
 
-1. **Model Check (`TLA+ / Quint / R1-R22 Closure`)**: Run `arc verify formal check --repo . --format ai-md` across all `*.tla`, `*.qnt`, and `*.closure.yaml` specs; persists revision-bound receipts in `formal_verify_runs` (linkable via `--graph formal`).
+1. **Transitive API Closure & Model Check (`scan-closure` + `TLA+ / Quint / R1-R23` + `gate-closure`)**: For stateful APIs, extract the full ordered call tree to leaf nodes, per-layer DB/CAS mutations, multi-hop FKs, and `TxManager` atomic vs cross-tx split boundaries via `arc verify scan-closure <api...> --out docs/01-系统设计/<domain>.api-closure.yaml`. Run `arc verify formal check --repo . --format ai-md` across all `*.tla`, `*.qnt`, and `*.closure.yaml` specs (automatically triggers the `G1`–`G6` zero-omission completeness gate when paired `<domain>.api-closure.yaml` exists, or run `arc verify formal gate-closure --manifest <file> --spec <spec> [--story <story.yaml>]` directly—blocking uncovered leaf states, DB/CAS mutations, rollback branches, cross-tx splits, or `UNRESOLVED_DYNAMIC_EDGE` as `SPECIFICATION_GAP`/`FAIL`); persists revision-bound receipts in `formal_verify_runs` (linkable via `--graph formal`).
 2. **Derive Executable Tests & Storylines**: Run `arc verify formal derive --spec <file> --out-story <story.yaml> --out-test <test_file> --lang go|rust|typescript|python` to eliminate spec-vs-test drift.
 3. **Implementation Trace Validation & Linearizability**: Run `arc verify formal validate-trace --spec <spec|itf> (--story <id> | --trace-file <jsonl>)` (splits divergences into `FAIL` vs `SPECIFICATION_GAP`) and `arc verify formal linearizability --history <ops.json> --model register|kv|cas-ledger|lock`.
 4. **Implicit-Invariant Mining, Proof & Counterexample Search (`find all implicit invariants, formally prove them or find counterexamples`, `references/formal-and-conformance.md` §3)**: Mine unwritten state/CAS, conservation, cross-store/soft-delete, ordering/idempotency, and boundary invariants across production code via `arc idx`, encode them in `*.closure.yaml` / `*.qnt` / `*.tla` (coordinating with `arc-plan` when scaffolding new `docs/01-系统设计/` specs) or bounded SMT/stateful harnesses (`kani`/`cbmc`/`crosshair`/`proptest`/`rapid`), and close every invariant in an explicit **`PROVED` (bounded/model receipt)**, **`REFUTED` (executable counterexample trace promoted to test or `SPECIFICATION_GAP`)**, or **`BLOCKED` (missing prover)** verdict.
@@ -36,6 +36,6 @@ Load `references/formal-and-conformance.md`:
 
 Load `references/full-e2e-playbook.md`, `references/concurrency-and-faults.md`, and `references/flaky-and-test-value.md`:
 
-1. **Surface & Coupling Recon**: Run `arc verify scan-surface --repo . --format ai-md`, `arc idx`, and `arc verify scan-world <focal_entity> --format yaml`; bind 100% of coupled tables/topics into `world_flags`.
+1. **Surface & Coupling Recon**: Run `arc verify scan-surface --repo . --format ai-md`, `arc verify scan-closure <api...> --format ai-md`, `arc idx`, and `arc verify scan-world <focal_entity> --recursive --format yaml`; bind 100% of transitive business-touched and multi-hop FK coupled tables/topics into `world_flags`.
 2. **Storyline & TursoDB Checkpoints**: Author or derive `*.story.yaml` (binding `env_id`, `actors`, `engine: turso`, `source_db`, and `require_tables` per `references/cheatsheet.md`) covering `ALLOW_TRANSITION`, `REJECT_INVALID_INPUT`, `HARD_BLOCK`, `ASYNC_HOLD_ESCAPE`, `IDEMPOTENT_REPLAY` / `CONCURRENT_CONTENTION` / `FORCE_CASCADE` with `blind_mask` (`docs/07-测试质量/` per `../arc-plan/references/docs-standard.md`). Run `arc verify lint-story <file> --world-scan`, `arc verify plan-shards <file>`, and `arc verify checkpoint build --story <file>` (rejects 0-byte DBs via `PRAGMA quick_check` + `require_tables`; promote verified shard state with `arc verify checkpoint promote`).
 3. **Blind Concurrent Play, 100% Gate & Business Summary**: Emit `[ARC_STEP_EVIDENCE]{...}`, run `arc verify play <file> [--source <db>] --parallel --blind` (injects registered `ARC_TEST_*` / `ARC_ACTOR_*` / `ARC_SEED_*` / `ARC_SHARD_DB` + redacts secrets), `arc verify completion <file> --world-scan`, `arc verify explain --story <id> --format ai-md`, and `arc verify snapshot`. Close per `../_shared/contract.md` §4 with **proven business capabilities**, **risks/side effects of every `FAIL`/`BLOCKED` item**, and exact **`涉及文件`** (`file:line`).

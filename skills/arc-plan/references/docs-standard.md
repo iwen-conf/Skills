@@ -15,7 +15,7 @@
 | 标准分类目录 | `docs_scaffold.py --kind` | 规范文件形态 | 唯一事实源边界（SSOT） |
 |---|---|---|---|
 | `docs/00-产品需求/` | `prd` | `NN-<业务域>.md` | 按业务域拆分的产品 PRD、用户故事、领域术语表、核心规则、明确不做（`Hold`/`P4`/`只读`）与待确认阻塞项 |
-| `docs/01-系统设计/` | `design` / `closure` / `quint` / `tla` | `NN-<子系统>.md`、`<domain>.closure.yaml`、`<domain>.qnt`、`<domain>.tla` + `.cfg` | 按子系统拆分的架构边界、模块职责、数据/时序模型、`github_health.py` 选型记录、R1–R22 闭环模型与 TLA+/Quint 形式化规约 |
+| `docs/01-系统设计/` | `design` / `closure` / `quint` / `tla` | `NN-<子系统>.md`、`<domain>.closure.yaml`、`<domain>.api-closure.yaml`、`<domain>.qnt`、`<domain>.tla` + `.cfg` | 按子系统拆分的架构边界、模块职责、数据/时序模型、`github_health.py` 选型记录、API 递归闭包清单、R1–R23 闭环模型与 TLA+/Quint 形式化规约 |
 | `docs/02-API记录/` | `api` | `NN-<模块接口>.md` | 按业务模块拆分的接口契约索引、鉴权/幂等/并发与错误码规范（链接权威 `openapi.yaml` / `*.proto` / SQL migrations） |
 | `docs/03-执行任务/` | `task` + `add-leaf` | `NN-<任务名>/{README.md, 00-前置约束.md, 进度跟踪表.md, tasks/T01-...}` | 面向高低模型分工的四层执行任务树与**一叶一卡零脑补施工单**（详规见 [task-granularity.md](task-granularity.md)） |
 | `docs/04-性能优化/` | `perf` | `NN-<优化专题>.md` | Amdahl 瓶颈剖析、SQL/索引调优、内存/并发/UI 响应优化方案、等价性证明与 `Before -> After` 实测基线 |
@@ -59,9 +59,11 @@
 
 ---
 
-## 4. R1–R22 形式化业务闭环与 TLA+/Quint 模型（`docs/01-系统设计/`）
+## 4. R1–R23 形式化业务闭环、API 递归闭包对账与 TLA+/Quint 模型（`docs/01-系统设计/`）
 
-直接运行 `python3 ~/.agents/skills/arc-plan/scripts/check_closure.py check <spec>`、`gate <spec>` 与 `arc verify formal check --repo .` 校验，并通过 `check_closure.py export-tla|export-quint|export-story <spec> --out <file>` 导出。支持可选形式化字段：`variables`（有界整数/布尔）、迁移 `effects`、可求值 AST `guard` 谓词、算术 `invariants[].expr`、`liveness`（`when -> leads_to`，R22 SCC 活锁检查）与 `model_options: { interleave_internal: true, simulate_crash_mid_cascade: true }`（R21）。严禁将 Python 校验脚本拷贝进 `docs/`。
+直接运行 `python3 ~/.agents/skills/arc-plan/scripts/check_closure.py check <spec> [--api-closure <domain>.api-closure.yaml]`、`gate <spec>` 与 `arc verify formal check --repo .` 校验，并通过 `check_closure.py export-tla|export-quint|export-story <spec> --out <file>` 导出。支持可选形式化字段：`variables`（有界整数/布尔）、迁移 `effects`、可求值 AST `guard` 谓词、算术 `invariants[].expr`、`liveness`（`when -> leads_to`，R22 SCC 活锁检查）、`model_options: { interleave_internal: true, simulate_crash_mid_cascade: true }`（R21）、`tx_scopes`（R23：将同一 `TxManager` 原子域内的确定性多表写入聚合为单个原子 Action 导出到 TLA+/Quint，仅在 `post_commit_emits` / 跨事务切分点展开交错与崩溃点）与 `code_bindings`。严禁将 Python 校验脚本拷贝进 `docs/`。
+
+- **API 入口全链路闭包提取与零遗漏对账**：凡涉及有状态 HTTP/gRPC API、资金/库存 CAS 或跨事务异步联动的模块，先跑 `arc verify scan-closure <api-or-handler...> --out docs/01-系统设计/<domain>.api-closure.yaml` 递归到底提取有序业务链、逐层 DB 读写/CAS、多跳外键耦合表与 `TxManager` 边界，再跑 `arc verify formal gate-closure --manifest docs/01-系统设计/<domain>.api-closure.yaml --spec docs/01-系统设计/<domain>.closure.yaml` 完成 `G1`–`G6` 零遗漏对账（细则单源见 [formal-and-conformance.md](../../arc-verify/references/formal-and-conformance.md) §2–§3；`<domain>.api-closure.yaml` 与已索引的同域 `.closure.yaml`/`.qnt`/`.tla` 配对自动通过 `docs_scaffold.py check`）。
 
 - **存量隐式不变量挖掘建模（`隐式不变量` / `find all implicit invariants`）**：对既有代码库建模时，使用 `arc idx skeleton`、`arc idx impact --prod-only`、`arc idx ast` 与 `arc idx search --prod-only` 系统扫描 5 类隐式假设面——(1) 状态机与 CAS 守卫（`WHERE status = ?`、终态不可逆、成对资源 `acquires`/`releases`），(2) 守恒与非负（`available + frozen == total`、`balance >= 0`），(3) 跨存储 / 软删除 / Outbox 一致性，(4) 重复/乱序事件与级联中途崩溃，(5) 边界与多租户隔离前提——将全部挖掘出的假设编码进 `invariants:` / `.qnt` / `.tla`，交由 `arc-verify`（参见 [formal-and-conformance.md](../../arc-verify/references/formal-and-conformance.md) §3）闭环裁定为 `PROVED`、`REFUTED`（可执行反例）或 `BLOCKED`。
 
