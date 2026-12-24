@@ -11,12 +11,12 @@ Every technique in `arc verify code catalog` defines: **(1) Applicable Languages
 | 1 | `unit` | 单元测试 | Unit Testing | `P0` | `cargo test` | Go `go test`, TS `vitest`, Py `pytest`, C `ctest` | `always_baseline`, `has_tests` | `exit != 0` or `tests_failed > 0` |
 | 2 | `integration` | 集成测试 | Integration Testing | `P0` | `cargo test --tests` | Go `go test`, TS `vitest`, Py `pytest`, C `ctest` | `has_multi_module`, `has_tests` | `exit != 0` or `tests_failed > 0` |
 | 3 | `coverage` | 代码覆盖率分析 | Code Coverage | `P0` | `cargo-llvm-cov` | Go `go tool cover`, TS `vitest --coverage`, Py `pytest-cov` | `always_baseline`, `has_tests` | `exit != 0` or below coverage threshold |
-| 4 | `fuzz` | 模糊测试 ★ | Fuzz Testing | `P1` | `cargo-fuzz` (Nightly) | Go `go test -fuzz`, Py `atheris`, TS `jazzer.js`, C `libFuzzer` | **Promote**: `has_parser_or_untrusted_io`, `has_unsafe_or_ffi` | `crashes > 0` or `exit != 0`; missing target = `BLOCKED` |
-| 5 | `property` | 属性测试 ★ | Property-based Testing | `P1` | `proptest` | Go `rapid`, Py `hypothesis`, TS `fast-check` | **Promote**: `has_codec_or_algebraic_logic`, `has_state_machine_or_protocol` | Counterexample breaks invariant (`tests_failed > 0`) |
-| 6 | `mutation` | 变异测试 ★ | Mutation Testing | `P1` | `cargo-mutants` | Go `gremlins`, Py `mutmut`, TS `stryker` | **Promote**: `has_critical_core_logic` | `mutation_score_pct < 80%` or `exit != 0` |
-| 7 | `regression` | 回归测试 | Regression Testing | `P0` | `cargo-nextest` (fallback `cargo test`) | Go `go test -count=1`, TS `vitest`, Py `pytest` | `always_baseline`, `has_tests` | `tests_failed > 0` or `exit != 0` |
-| 8 | `snapshot` | 快照测试 | Snapshot Testing | `P1` | `insta` | Go golden, TS `vitest`, Py `syrupy` | `has_serialized_outputs` | Unapproved snapshot diff (`exit != 0`) |
-| 9 | `differential` | 差分测试 | Differential Testing | `P2` | Custom differential harness | Go/Py/TS differential harness | `has_reference_or_dual_impl`, `has_codec_or_algebraic_logic` | Dual implementations diverge |
+| 4 | `fuzz` | 模糊测试 ★ | Fuzz Testing | `P1` | `cargo-fuzz` (Nightly) | Go `go test -fuzz`, Py `atheris`, TS `vp dlx @jazzer.js/core`, C `libFuzzer` | **Promote**: `has_parser_or_untrusted_io`, `has_unsafe_or_ffi` | `crashes > 0` or `exit != 0`; missing target = `BLOCKED` |
+| 5 | `property` | 属性测试 ★ | Property-based Testing | `P1` | `proptest` | Go `rapid`, Py `hypothesis`, TS `vp test` (`fast-check`) | **Promote**: `has_codec_or_algebraic_logic`, `has_state_machine_or_protocol` | Counterexample breaks invariant (`tests_failed > 0`) |
+| 6 | `mutation` | 变异测试 ★ | Mutation Testing | `P1` | `cargo-mutants` | Go `gremlins`, Py `mutmut`, TS `vp dlx @stryker-mutator/core` | **Promote**: `has_critical_core_logic` | `mutation_score_pct < 80%` or `exit != 0` |
+| 7 | `regression` | 回归测试 | Regression Testing | `P0` | `cargo-nextest` (fallback `cargo test`) | Go `go test -count=1`, TS `vp test`, Py `pytest` | `always_baseline`, `has_tests` | `tests_failed > 0` or `exit != 0` |
+| 8 | `snapshot` | 快照测试 | Snapshot Testing | `P1` | `insta` | Go golden, TS `vp test`, Py `syrupy` | `has_serialized_outputs` | Unapproved snapshot diff (`exit != 0`) |
+| 9 | `differential` | 差分测试 | Differential Testing | `P1` | Custom differential harness | Go `TestDifferential*`, Py `pytest -k differential`, TS `vp test run -t differential` | **Promote**: `has_reference_or_dual_impl`; `has_codec_or_algebraic_logic` | Dual implementations diverge |
 | 10 | `metamorphic` | 变形测试 | Metamorphic Testing | `P2` | `proptest` (metamorphic) | Go/Py/TS metamorphic harness | `has_numeric_or_search_transform`, `has_codec_or_algebraic_logic` | Input-output metamorphic relation violated |
 | 11 | `boundary` | 边界值测试 | Boundary Value Testing | `P1` | `rstest` | Go table-driven, Py `parametrize`, TS `test.each` | `has_boundary_constraints`, `always_baseline` | Off-by-one / overflow / null boundary failure |
 | 12 | `parameterized` | 参数化测试 | Parameterized Testing | `P1` | `rstest` | Go table-driven, Py `parametrize`, TS `it.each` | `has_table_or_matrix_inputs`, `has_tests` | Any input matrix case fails |
@@ -30,7 +30,7 @@ Every technique in `arc verify code catalog` defines: **(1) Applicable Languages
 | 20 | `static_analysis` | 静态分析 | Static Analysis | `P0` | `clippy` (`-D warnings`) | Go `golangci-lint`/`go vet`, TS `tsc --noEmit`, Py `ruff`, C `clang-tidy` | `always_baseline` | `warnings > 0` or `exit != 0` |
 | 21 | `sast` | 安全代码扫描 | SAST | `P1` | `semgrep` / CodeQL | `semgrep`, Go `gosec`, Py `bandit`, CodeQL | **Promote**: `has_security_surface` | `high_vulns > 0` or `exit != 0` |
 | 22 | `dependency_audit` | 依赖安全审计 | Dependency Auditing | `P0` | `cargo-audit` / `cargo-deny` | Go `govulncheck`, TS `npm audit`, Py `pip-audit` | `has_dependencies`, `always_baseline` | Known CVE or supply-chain/license policy fail |
-| 23 | `formal_verification` | 形式化验证 | Formal Verification | `P3` | `Kani` / `Verus` | C/C++ `cbmc`, Py `CrossHair` (Z3), Go/TS formal proofs | **Promote**: `has_formal_harness` | `proofs_failed > 0` or counterexample found |
+| 23 | `formal_verification` | 形式化验证 | Formal Verification | `P3` | `Kani` / `Z3 (.smt2)` | Native **Z3 SMT-LIB2 (`*.smt2`, `arc verify formal check --tool z3`)** across Go/TS/Py/Rust/C++, C/C++ `cbmc`, Py `CrossHair` (Z3) | **Promote**: `has_formal_harness` (`*.smt2` / `#[kani::proof]`) | `proofs_failed > 0` or `sat` counterexample found |
 | 24 | `model_based` | 模型测试 | Model-based Testing | `P3` | `proptest-state-machine` | Go `rapid` StateMachine, Py `hypothesis`, TS `fast-check` | `has_state_machine_or_protocol` | Real implementation diverges from state model |
 | 25 | `doctest` | 文档测试 | Documentation Testing | `P1` | `cargo test --doc` | Go `Example*` tests, Py `--doctest-modules` | `has_public_api_or_docs` | Doc examples fail to compile or assert |
 | 26 | `compatibility` | 兼容性测试 | Compatibility Testing | `P2` | `cargo check` / `cargo-hack` | Go cross-build, TS `tsc`, Py `tox`, Kotlin/Swift/ArkTS | `has_feature_or_option_matrix`, `has_cross_target_or_msrv` | Feature-matrix, MSRV, or target build fails |
@@ -64,20 +64,25 @@ Never collapse coverage into a single unlabeled percentage. `arc verify code` tr
 
 ---
 
-## 3. Four-Stage Rollout & Risk-Driven Promotion
+## 3. L1–L4 Verification Pyramid, Four-Stage Rollout & Risk Promotion
+
+- **L1 常规覆盖 (`P0`)**: `#1 unit`, `#2 integration`, `#34 test_quality_gate` (`arc verify audit-tests`).
+- **L2 广泛使用 (`P1`)**: `#4 fuzz`, `#5 property`, `#9 differential` (plus `#6 mutation`; TS unified on `vp test` / `vp dlx`).
+- **L3 针对关键逻辑 (`#23 formal_verification`)**: Native **Z3 SMT-LIB2 (`*.smt2`, `arc verify formal check --tool z3`)** for billing, quota, RBAC/ABAC & CAS boolean/arithmetic proofs across Go/TS/Py/Rust/C++, alongside `Kani`, `CBMC`, and `CrossHair`.
+- **L4 针对关键架构和状态模型 (`#27 protocol_model_check`)**: **TLA+ + TLC** (`tlc` / `TLA2TOOLS_JAR`), `Apalache`, `Quint` (`.qnt`), `.closure.yaml` (`gate-closure`), and `linearizability` (install local `z3` + `tlc` via `bash scripts/install_verify_provers.sh`).
 
 1. **P0 (Essential Baseline)**: `unit`, `integration`, `regression`, `coverage`, `static_analysis`, `dependency_audit`, `test_quality_gate`.
-2. **P1 (Deep Defect Discovery & Contracts)**: `property`, `fuzz`, `mutation`, `boundary`, `parameterized`, `snapshot`, `sast`, `doctest`, `contract_api_explore`, `sql_migration_safety`, `ui_a11y_visual`.
-3. **P2 (Formal, Concurrency, Simulation & Fault Tolerance)**: `concurrency`, `data_race`, `memory_safety`, `differential`, `metamorphic`, `combinatorial`, `compatibility`, `protocol_model_check`, `trace_linearizability`, `deterministic_simulation`, `fault_injection`.
+2. **P1 (Deep Defect Discovery & Contracts)**: `property`, `fuzz`, `differential`, `mutation`, `boundary`, `parameterized`, `snapshot`, `sast`, `doctest`, `contract_api_explore`, `sql_migration_safety`, `ui_a11y_visual`.
+3. **P2 (Formal, Concurrency, Simulation & Fault Tolerance)**: `concurrency`, `data_race`, `memory_safety`, `metamorphic`, `combinatorial`, `compatibility`, `protocol_model_check`, `trace_linearizability`, `deterministic_simulation`, `fault_injection`.
 4. **P3 (Full-Spectrum Aggressive Default)**: `benchmark`, `stress`, `soak`, `model_based`, `formal_verification` (CLI defaults to `--max-tier P3 --strict=true` across all detected repo languages).
 
 **Automatic Risk Promotion**: Even when running at `--max-tier P0`, `arc verify code plan` scans real code lines (`File:Line`) and forcibly promotes matching high-risk checks to `REQUIRED` (`EffectivePriority: P0`):
 - `unsafe` / FFI detected (`has_unsafe_or_ffi`) -> promotes `memory_safety` (Miri/ASan) & `fuzz`
 - Locks/atomics/spawns (`has_concurrency`) -> promotes `data_race` (TSan/Go `-race`) & `concurrency` (`loom`)
 - Untrusted input parsers (`has_parser_or_untrusted_io`) -> promotes `fuzz`
-- Codecs / state machines (`has_codec_or_algebraic_logic`, `has_state_machine_or_protocol`) -> promotes `property`
+- Codecs / dual-impl / state machines (`has_reference_or_dual_impl`, `has_codec_or_algebraic_logic`, `has_state_machine_or_protocol`) -> promotes `differential` & `property`
 - Auth / crypto / SQL / exec surfaces (`has_security_surface`) -> promotes `sast`
-- Existing `#[kani::proof]` (`has_formal_harness`) -> promotes `formal_verification`
+- Existing `*.smt2`, `#[kani::proof]`, or formal contracts (`has_formal_harness`) -> promotes `formal_verification`
 
 ---
 

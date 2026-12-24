@@ -143,7 +143,7 @@ func coreCodeTechniques() []CodeTechniqueSpec {
 			Tools: []CodeToolAdapter{
 				{Language: "rust", ToolName: "cargo test", ProbeBin: "cargo", ProbeArgs: []string{"--version"}, DefaultCmd: "cargo test --workspace --lib", ReportFormat: "stdout", InstallHint: "rustup toolchain install stable"},
 				{Language: "go", ToolName: "go test", ProbeBin: "go", ProbeArgs: []string{"version"}, DefaultCmd: "go test -v ./...", ReportFormat: "stdout", InstallHint: "安装 Go 工具链"},
-				{Language: "typescript", ToolName: "vitest", ProbeBin: "npx", ProbeArgs: []string{"--no-install", "vitest", "--version"}, DefaultCmd: "npx vitest run", ReportFormat: "json", InstallHint: "npm i -D vitest"},
+				{Language: "typescript", ToolName: "vp test (vitest)", ProbeBin: "vp", DefaultCmd: "vp test run", ReportFormat: "json", InstallHint: "vp install (Vite+ 内置 Vitest 5.1)"},
 				{Language: "python", ToolName: "pytest", ProbeBin: "pytest", ProbeArgs: []string{"--version"}, DefaultCmd: "pytest -q", ReportFormat: "junit", InstallHint: "pip install pytest"},
 				{Language: "c_cpp", ToolName: "ctest", ProbeBin: "ctest", ProbeArgs: []string{"--version"}, DefaultCmd: "ctest --output-on-failure", ReportFormat: "stdout", InstallHint: "安装 CMake/CTest"},
 				{Language: "kotlin", ToolName: "gradle test", ProbeBin: "gradle", ProbeArgs: []string{"--version"}, DefaultCmd: "./gradlew test", ReportFormat: "junit", InstallHint: "安装 JDK 与 Gradle/gradlew"},
@@ -172,7 +172,7 @@ func coreCodeTechniques() []CodeTechniqueSpec {
 			Tools: []CodeToolAdapter{
 				{Language: "rust", ToolName: "cargo test", ProbeBin: "cargo", ProbeArgs: []string{"--version"}, DefaultCmd: "cargo test --workspace --tests", ReportFormat: "stdout", InstallHint: "rustup toolchain install stable"},
 				{Language: "go", ToolName: "go test", ProbeBin: "go", ProbeArgs: []string{"version"}, DefaultCmd: "go test -v -count=1 ./...", ReportFormat: "stdout", InstallHint: "安装 Go 工具链"},
-				{Language: "typescript", ToolName: "vitest", ProbeBin: "npx", ProbeArgs: []string{"--no-install", "vitest", "--version"}, DefaultCmd: "npx vitest run", ReportFormat: "json", InstallHint: "npm i -D vitest"},
+				{Language: "typescript", ToolName: "vp test (vitest)", ProbeBin: "vp", DefaultCmd: "vp test run", ReportFormat: "json", InstallHint: "vp install (Vite+ 内置 Vitest 5.1)"},
 				{Language: "python", ToolName: "pytest", ProbeBin: "pytest", ProbeArgs: []string{"--version"}, DefaultCmd: "pytest", ReportFormat: "junit", InstallHint: "pip install pytest"},
 				{Language: "c_cpp", ToolName: "ctest", ProbeBin: "ctest", ProbeArgs: []string{"--version"}, DefaultCmd: "ctest --output-on-failure", ReportFormat: "stdout", InstallHint: "安装 CMake/CTest"},
 				{Language: "kotlin", ToolName: "gradle check", ProbeBin: "gradle", ProbeArgs: []string{"--version"}, DefaultCmd: "./gradlew check", ReportFormat: "junit", InstallHint: "安装 JDK 与 Gradle/gradlew"},
@@ -200,7 +200,7 @@ func coreCodeTechniques() []CodeTechniqueSpec {
 			Tools: []CodeToolAdapter{
 				{Language: "rust", ToolName: "cargo-llvm-cov", ProbeBin: "cargo", ProbeArgs: []string{"llvm-cov", "--version"}, DefaultCmd: "cargo llvm-cov --workspace --summary-only --json", ReportFormat: "json", InstallHint: "cargo install cargo-llvm-cov && rustup component add llvm-tools-preview", SupportedCoverage: []CoverageMetricKind{CovLine, CovStatement, CovFunction, CovBranch, CovMCDC}},
 				{Language: "go", ToolName: "go tool cover", ProbeBin: "go", ProbeArgs: []string{"version"}, DefaultCmd: "go test -covermode=atomic -coverprofile=\"$ARC_CODE_ARTIFACT_DIR/cover.out\" ./... && go tool cover -func=\"$ARC_CODE_ARTIFACT_DIR/cover.out\"", ReportFormat: "text", InstallHint: "Go 内置覆盖率工具链", SupportedCoverage: []CoverageMetricKind{CovStatement, CovFunction}},
-				{Language: "typescript", ToolName: "vitest coverage", ProbeBin: "npx", ProbeArgs: []string{"--no-install", "vitest", "--version"}, DefaultCmd: "npx vitest run --coverage --coverage.reporter=json-summary --coverage.reportsDirectory=\"$ARC_CODE_ARTIFACT_DIR\"", ReportFormat: "json", InstallHint: "npm i -D @vitest/coverage-v8", SupportedCoverage: []CoverageMetricKind{CovLine, CovStatement, CovFunction, CovBranch}},
+				{Language: "typescript", ToolName: "vp test coverage", ProbeBin: "vp", DefaultCmd: "vp test run --coverage --coverage.reporter=json-summary --coverage.reportsDirectory=\"$ARC_CODE_ARTIFACT_DIR\"", ReportFormat: "json", InstallHint: "bun add -d @vitest/coverage-v8", SupportedCoverage: []CoverageMetricKind{CovLine, CovStatement, CovFunction, CovBranch}},
 				{Language: "python", ToolName: "pytest-cov", ProbeBin: "pytest", ProbeArgs: []string{"--version"}, DefaultCmd: "pytest --cov --cov-branch --cov-report=json:\"$ARC_CODE_ARTIFACT_DIR/coverage.json\"", ReportFormat: "json", InstallHint: "pip install pytest-cov", SupportedCoverage: []CoverageMetricKind{CovLine, CovStatement, CovFunction, CovBranch}},
 				{Language: "c_cpp", ToolName: "llvm-cov", ProbeBin: "llvm-cov", ProbeArgs: []string{"--version"}, DefaultCmd: `[ -n "$LLVM_COV_BIN" ] && [ -f default.profdata ] && llvm-cov export -summary-only -instr-profile=default.profdata "$LLVM_COV_BIN"`, ReportFormat: "json", InstallHint: "安装 LLVM 工具链并设置 LLVM_COV_BIN 与 default.profdata", SupportedCoverage: []CoverageMetricKind{CovLine, CovFunction, CovBranch, CovMCDC}},
 				{Language: "kotlin", ToolName: "jacoco / kover", ProbeBin: "gradle", ProbeArgs: []string{"--version"}, DefaultCmd: "./gradlew koverXmlReport || ./gradlew jacocoTestReport", ReportFormat: "xml", InstallHint: "配置 Gradle Kover 或 JaCoCo 插件", SupportedCoverage: []CoverageMetricKind{CovLine, CovBranch}},
@@ -234,7 +234,7 @@ func coreCodeTechniques() []CodeTechniqueSpec {
 				{Language: "rust", ToolName: "cargo-fuzz", ProbeBin: "cargo", ProbeArgs: []string{"fuzz", "--help"}, DefaultCmd: "cargo +nightly fuzz run fuzz_target_1 -- -max_total_time=30", RequiresNightly: true, RequiresHarness: true, HarnessKey: "fuzz_targets", HarnessHint: "创建 fuzz/fuzz_targets/<target>.rs（cargo fuzz init）", ReportFormat: "corpus", InstallHint: "cargo install cargo-fuzz && rustup toolchain install nightly"},
 				{Language: "go", ToolName: "go test -fuzz", ProbeBin: "go", ProbeArgs: []string{"version"}, DefaultCmd: `found=0; for p in $(go list -f '{{.ImportPath}}:{{.Dir}}' ./...); do pkg="${p%%:*}"; dir="${p#*:}"; for fn in $(grep -hE '^func Fuzz[A-Za-z0-9_]+\(' "$dir"/*_test.go 2>/dev/null | sed -E 's/^func (Fuzz[A-Za-z0-9_]+)\(.*/\1/'); do found=$((found+1)); go test -fuzz="^${fn}$" -fuzztime=10s "$pkg" || exit 1; done; done; [ "$found" -gt 0 ] || { echo "no Go fuzz targets found"; exit 1; }`, RequiresHarness: true, HarnessKey: "go_fuzz", HarnessHint: "编写 func FuzzXxx(f *testing.F)", ReportFormat: "corpus", InstallHint: "Go 1.18+ 原生支持"},
 				{Language: "python", ToolName: "atheris", ProbeBin: "python3", ProbeArgs: []string{"-c", "import atheris"}, DefaultCmd: "python3 fuzz_target.py -atheris_runs=10000", RequiresHarness: true, HarnessKey: "py_fuzz", HarnessHint: "编写 atheris.Setup 模糊目标脚本", ReportFormat: "corpus", InstallHint: "pip install atheris"},
-				{Language: "typescript", ToolName: "jazzer.js", ProbeBin: "npx", ProbeArgs: []string{"--no-install", "jazzer", "--help"}, DefaultCmd: "npx jazzer fuzz_target", RequiresHarness: true, HarnessKey: "ts_fuzz", HarnessHint: "编写导出 fuzz(data: Buffer) 的目标文件", ReportFormat: "corpus", InstallHint: "npm i -D @jazzer.js/core"},
+				{Language: "typescript", ToolName: "jazzer.js", ProbeBin: "vp", DefaultCmd: "vp dlx @jazzer.js/core fuzz_target", RequiresHarness: true, HarnessKey: "ts_fuzz", HarnessHint: "编写导出 fuzz(data: Buffer) 的目标文件", ReportFormat: "corpus", InstallHint: "bun add -d @jazzer.js/core"},
 				{Language: "c_cpp", ToolName: "libFuzzer", ProbeBin: "clang++", ProbeArgs: []string{"--version"}, DefaultCmd: "ctest -R fuzz", RequiresHarness: true, HarnessKey: "c_fuzz", HarnessHint: "编写 LLVMFuzzerTestOneInput 入口", ReportFormat: "corpus", InstallHint: "安装 Clang libFuzzer"},
 			},
 			Metrics: []CodeMetricSpec{
@@ -262,7 +262,7 @@ func coreCodeTechniques() []CodeTechniqueSpec {
 				{Language: "rust", ToolName: "proptest", ProbeBin: "cargo", ProbeArgs: []string{"--version"}, DefaultCmd: "cargo test --workspace -- proptest", RequiresHarness: true, HarnessKey: "proptest", HarnessHint: "添加 proptest 依赖并编写 proptest! 不变量测试", ReportFormat: "stdout", InstallHint: "cargo add --dev proptest"},
 				{Language: "go", ToolName: "rapid", ProbeBin: "go", ProbeArgs: []string{"version"}, DefaultCmd: "go test -run Property ./...", RequiresHarness: true, HarnessKey: "go_property", HarnessHint: "使用 pgregory.net/rapid 编写 rapid.Check 属性测试", ReportFormat: "stdout", InstallHint: "go get pgregory.net/rapid"},
 				{Language: "python", ToolName: "hypothesis", ProbeBin: "pytest", ProbeArgs: []string{"--version"}, DefaultCmd: "pytest -k property", RequiresHarness: true, HarnessKey: "py_hypothesis", HarnessHint: "使用 @given(...) 编写 Hypothesis 属性测试", ReportFormat: "stdout", InstallHint: "pip install hypothesis"},
-				{Language: "typescript", ToolName: "fast-check", ProbeBin: "npx", ProbeArgs: []string{"--no-install", "vitest", "--version"}, DefaultCmd: "npx vitest run -t property", RequiresHarness: true, HarnessKey: "ts_fastcheck", HarnessHint: "使用 fc.assert(fc.property(...)) 编写属性测试", ReportFormat: "json", InstallHint: "npm i -D fast-check"},
+				{Language: "typescript", ToolName: "fast-check (vp test)", ProbeBin: "vp", DefaultCmd: "vp test run -t property", RequiresHarness: true, HarnessKey: "ts_fastcheck", HarnessHint: "使用 fc.assert(fc.property(...)) 编写属性测试", ReportFormat: "json", InstallHint: "bun add -d fast-check"},
 			},
 			Metrics: []CodeMetricSpec{
 				{Name: "tests_passed", Unit: "count", Direction: DirHigherIsBetter, Description: "通过的不变量属性组数"},
@@ -289,7 +289,7 @@ func coreCodeTechniques() []CodeTechniqueSpec {
 				{Language: "rust", ToolName: "cargo-mutants", ProbeBin: "cargo", ProbeArgs: []string{"mutants", "--version"}, DefaultCmd: "cargo mutants --in-place=false --output \"$ARC_CODE_ARTIFACT_DIR\"", ReportFormat: "json", InstallHint: "cargo install cargo-mutants"},
 				{Language: "go", ToolName: "gremlins", ProbeBin: "gremlins", ProbeArgs: []string{"version"}, DefaultCmd: "gremlins unleash ./...", ReportFormat: "json", InstallHint: "go install github.com/go-gremlins/gremlins/cmd/gremlins@latest"},
 				{Language: "python", ToolName: "mutmut", ProbeBin: "mutmut", ProbeArgs: []string{"--version"}, DefaultCmd: "mutmut run", ReportFormat: "text", InstallHint: "pip install mutmut"},
-				{Language: "typescript", ToolName: "stryker", ProbeBin: "npx", ProbeArgs: []string{"--no-install", "stryker", "--version"}, DefaultCmd: "npx stryker run", ReportFormat: "json", InstallHint: "npm i -D @stryker-mutator/core"},
+				{Language: "typescript", ToolName: "stryker", ProbeBin: "vp", DefaultCmd: "vp dlx @stryker-mutator/core run", ReportFormat: "json", InstallHint: "bun add -d @stryker-mutator/core"},
 			},
 			Metrics: []CodeMetricSpec{
 				{Name: "mutants_caught", Unit: "count", Direction: DirHigherIsBetter, Description: "被测试套件杀死的变异体数"},
@@ -313,7 +313,7 @@ func coreCodeTechniques() []CodeTechniqueSpec {
 			Tools: []CodeToolAdapter{
 				{Language: "rust", ToolName: "cargo-nextest", ProbeBin: "cargo", ProbeArgs: []string{"nextest", "--version"}, DefaultCmd: "cargo nextest run --workspace", ReportFormat: "junit", InstallHint: "cargo install cargo-nextest (无安装时自动回退 cargo test --workspace)"},
 				{Language: "go", ToolName: "go test", ProbeBin: "go", ProbeArgs: []string{"version"}, DefaultCmd: "go test -v -count=1 ./...", ReportFormat: "stdout", InstallHint: "安装 Go 工具链"},
-				{Language: "typescript", ToolName: "vitest", ProbeBin: "npx", ProbeArgs: []string{"--no-install", "vitest", "--version"}, DefaultCmd: "npx vitest run", ReportFormat: "json", InstallHint: "npm i -D vitest"},
+				{Language: "typescript", ToolName: "vp test (vitest)", ProbeBin: "vp", DefaultCmd: "vp test run", ReportFormat: "json", InstallHint: "vp install (Vite+ 内置 Vitest 5.1)"},
 				{Language: "python", ToolName: "pytest", ProbeBin: "pytest", ProbeArgs: []string{"--version"}, DefaultCmd: "pytest", ReportFormat: "junit", InstallHint: "pip install pytest"},
 				{Language: "c_cpp", ToolName: "ctest", ProbeBin: "ctest", ProbeArgs: []string{"--version"}, DefaultCmd: "ctest --output-on-failure", ReportFormat: "stdout", InstallHint: "安装 CMake/CTest"},
 			},
@@ -338,7 +338,7 @@ func coreCodeTechniques() []CodeTechniqueSpec {
 			Tools: []CodeToolAdapter{
 				{Language: "rust", ToolName: "insta", ProbeBin: "cargo", ProbeArgs: []string{"--version"}, DefaultCmd: "cargo test --workspace -- insta", RequiresHarness: true, HarnessKey: "insta", HarnessHint: "添加 insta 依赖并建立 .snap 批准快照", ReportFormat: "diff", InstallHint: "cargo add --dev insta && cargo install cargo-insta"},
 				{Language: "go", ToolName: "go test snapshot", ProbeBin: "go", ProbeArgs: []string{"version"}, DefaultCmd: "go test -run Snapshot ./...", RequiresHarness: true, HarnessKey: "go_snapshot", HarnessHint: "编写 Golden/Snapshot 测试并提交 testdata 快照", ReportFormat: "diff", InstallHint: "Go 原生 golden testdata"},
-				{Language: "typescript", ToolName: "vitest snapshot", ProbeBin: "npx", ProbeArgs: []string{"--no-install", "vitest", "--version"}, DefaultCmd: "npx vitest run -t snapshot", RequiresHarness: true, HarnessKey: "ts_snapshot", HarnessHint: "编写 toMatchSnapshot() 断言", ReportFormat: "diff", InstallHint: "npm i -D vitest"},
+				{Language: "typescript", ToolName: "vp test snapshot", ProbeBin: "vp", DefaultCmd: "vp test run -t snapshot", RequiresHarness: true, HarnessKey: "ts_snapshot", HarnessHint: "编写 toMatchSnapshot() 断言", ReportFormat: "diff", InstallHint: "vp install (Vite+ 内置 Vitest 5.1)"},
 				{Language: "python", ToolName: "syrupy", ProbeBin: "pytest", ProbeArgs: []string{"--version"}, DefaultCmd: "pytest -k snapshot --snapshot-warn-unused", RequiresHarness: true, HarnessKey: "py_snapshot", HarnessHint: "使用 syrupy snapshot fixture", ReportFormat: "diff", InstallHint: "pip install syrupy"},
 			},
 			Metrics: []CodeMetricSpec{
@@ -350,20 +350,21 @@ func coreCodeTechniques() []CodeTechniqueSpec {
 			EvidenceStorage: codeEvidenceDefaults("snapshot", []string{"output.log", "metrics.json"}),
 		},
 		{
-			Index:          9,
-			ID:             "differential",
-			ChineseName:    "差分测试",
-			EnglishName:    "Differential Testing",
-			Purpose:        "比较不同实现对相同输入的输出",
-			Category:       CategoryCorrectness,
-			Priority:       TierP2,
-			Languages:      []string{"rust", "go", "typescript", "python", "c_cpp"},
-			TriggerSignals: []string{"has_reference_or_dual_impl", "has_codec_or_algebraic_logic"},
+			Index:              9,
+			ID:                 "differential",
+			ChineseName:        "差分测试",
+			EnglishName:        "Differential Testing",
+			Purpose:            "比较不同实现对相同输入的输出",
+			Category:           CategoryCorrectness,
+			Priority:           TierP1,
+			Languages:          []string{"rust", "go", "typescript", "python", "c_cpp"},
+			TriggerSignals:     []string{"has_reference_or_dual_impl", "has_codec_or_algebraic_logic"},
+			RiskPromoteSignals: []string{"has_reference_or_dual_impl"},
 			Tools: []CodeToolAdapter{
 				{Language: "rust", ToolName: "custom differential harness", ProbeBin: "cargo", ProbeArgs: []string{"--version"}, DefaultCmd: "cargo test --workspace -- differential", RequiresHarness: true, HarnessKey: "differential", HarnessHint: "编写参考模型与目标实现的同输入比对测试 (test name 含 differential)", ReportFormat: "json", InstallHint: "仓库自建差分测试驱动"},
 				{Language: "go", ToolName: "go differential harness", ProbeBin: "go", ProbeArgs: []string{"version"}, DefaultCmd: "go test -run Differential ./...", RequiresHarness: true, HarnessKey: "differential", HarnessHint: "编写 TestDifferential* 对比基准实现输出", ReportFormat: "json", InstallHint: "Go 原生 testing"},
 				{Language: "python", ToolName: "pytest differential", ProbeBin: "pytest", ProbeArgs: []string{"--version"}, DefaultCmd: "pytest -k differential", RequiresHarness: true, HarnessKey: "differential", HarnessHint: "编写 test_differential_* 对比测试", ReportFormat: "json", InstallHint: "pip install pytest"},
-				{Language: "typescript", ToolName: "vitest differential", ProbeBin: "npx", ProbeArgs: []string{"--no-install", "vitest", "--version"}, DefaultCmd: "npx vitest run -t differential", RequiresHarness: true, HarnessKey: "differential", HarnessHint: "编写 differential 对比测试套件", ReportFormat: "json", InstallHint: "npm i -D vitest"},
+				{Language: "typescript", ToolName: "vp test differential", ProbeBin: "vp", DefaultCmd: "vp test run -t differential", RequiresHarness: true, HarnessKey: "differential", HarnessHint: "编写 differential 对比测试套件", ReportFormat: "json", InstallHint: "vp install (Vite+ 内置 Vitest 5.1)"},
 			},
 			Metrics: []CodeMetricSpec{
 				{Name: "tests_passed", Unit: "count", Direction: DirHigherIsBetter, Description: "双实现输出一致的用例数"},
@@ -387,7 +388,7 @@ func coreCodeTechniques() []CodeTechniqueSpec {
 				{Language: "rust", ToolName: "proptest (metamorphic)", ProbeBin: "cargo", ProbeArgs: []string{"--version"}, DefaultCmd: "cargo test --workspace -- metamorphic", RequiresHarness: true, HarnessKey: "metamorphic", HarnessHint: "使用 proptest 编写输入变换-输出关系验证 (含 metamorphic)", ReportFormat: "stdout", InstallHint: "cargo add --dev proptest"},
 				{Language: "go", ToolName: "go metamorphic harness", ProbeBin: "go", ProbeArgs: []string{"version"}, DefaultCmd: "go test -run Metamorphic ./...", RequiresHarness: true, HarnessKey: "metamorphic", HarnessHint: "编写 TestMetamorphic* 关系测试", ReportFormat: "stdout", InstallHint: "Go testing / rapid"},
 				{Language: "python", ToolName: "hypothesis metamorphic", ProbeBin: "pytest", ProbeArgs: []string{"--version"}, DefaultCmd: "pytest -k metamorphic", RequiresHarness: true, HarnessKey: "metamorphic", HarnessHint: "编写 test_metamorphic_* 关系测试", ReportFormat: "stdout", InstallHint: "pip install hypothesis"},
-				{Language: "typescript", ToolName: "fast-check metamorphic", ProbeBin: "npx", ProbeArgs: []string{"--no-install", "vitest", "--version"}, DefaultCmd: "npx vitest run -t metamorphic", RequiresHarness: true, HarnessKey: "metamorphic", HarnessHint: "编写 metamorphic 关系测试", ReportFormat: "json", InstallHint: "npm i -D fast-check"},
+				{Language: "typescript", ToolName: "fast-check metamorphic (vp test)", ProbeBin: "vp", DefaultCmd: "vp test run -t metamorphic", RequiresHarness: true, HarnessKey: "metamorphic", HarnessHint: "编写 metamorphic 关系测试", ReportFormat: "json", InstallHint: "bun add -d fast-check"},
 			},
 			Metrics: []CodeMetricSpec{
 				{Name: "tests_passed", Unit: "count", Direction: DirHigherIsBetter, Description: "满足变形关系的验证组数"},
@@ -411,7 +412,7 @@ func coreCodeTechniques() []CodeTechniqueSpec {
 				{Language: "rust", ToolName: "rstest", ProbeBin: "cargo", ProbeArgs: []string{"--version"}, DefaultCmd: "cargo test --workspace -- boundary", RequiresHarness: true, HarnessKey: "boundary", HarnessHint: "使用 rstest #[values(...)] 覆盖 0/1/MIN/MAX/溢出临界值 (含 boundary)", ReportFormat: "stdout", InstallHint: "cargo add --dev rstest"},
 				{Language: "go", ToolName: "go table boundary", ProbeBin: "go", ProbeArgs: []string{"version"}, DefaultCmd: "go test -run Boundary ./...", RequiresHarness: true, HarnessKey: "boundary", HarnessHint: "编写 Test*Boundary* 临界值表驱动用例", ReportFormat: "stdout", InstallHint: "Go testing"},
 				{Language: "python", ToolName: "pytest boundary", ProbeBin: "pytest", ProbeArgs: []string{"--version"}, DefaultCmd: "pytest -k boundary", RequiresHarness: true, HarnessKey: "boundary", HarnessHint: "使用 @pytest.mark.parametrize 覆盖临界值", ReportFormat: "junit", InstallHint: "pip install pytest"},
-				{Language: "typescript", ToolName: "vitest boundary", ProbeBin: "npx", ProbeArgs: []string{"--no-install", "vitest", "--version"}, DefaultCmd: "npx vitest run -t boundary", RequiresHarness: true, HarnessKey: "boundary", HarnessHint: "使用 test.each 覆盖临界值", ReportFormat: "json", InstallHint: "npm i -D vitest"},
+				{Language: "typescript", ToolName: "vp test boundary", ProbeBin: "vp", DefaultCmd: "vp test run -t boundary", RequiresHarness: true, HarnessKey: "boundary", HarnessHint: "使用 test.each 覆盖临界值", ReportFormat: "json", InstallHint: "vp install (Vite+ 内置 Vitest 5.1)"},
 			},
 			Metrics: []CodeMetricSpec{
 				{Name: "tests_passed", Unit: "count", Direction: DirHigherIsBetter, Description: "通过的临界值测试点"},
@@ -435,7 +436,7 @@ func coreCodeTechniques() []CodeTechniqueSpec {
 				{Language: "rust", ToolName: "rstest", ProbeBin: "cargo", ProbeArgs: []string{"--version"}, DefaultCmd: "cargo test --workspace -- param", RequiresHarness: true, HarnessKey: "rstest", HarnessHint: "使用 rstest #[case(...)] 构造多组输入参数矩阵", ReportFormat: "stdout", InstallHint: "cargo add --dev rstest"},
 				{Language: "go", ToolName: "go table-driven", ProbeBin: "go", ProbeArgs: []string{"version"}, DefaultCmd: "go test -v ./...", RequiresHarness: true, HarnessKey: "go_tests", HarnessHint: "编写 []struct 表驱动测试用例", ReportFormat: "stdout", InstallHint: "Go 原生表驱动模式"},
 				{Language: "python", ToolName: "pytest parametrize", ProbeBin: "pytest", ProbeArgs: []string{"--version"}, DefaultCmd: "pytest", RequiresHarness: true, HarnessKey: "py_tests", HarnessHint: "使用 @pytest.mark.parametrize", ReportFormat: "junit", InstallHint: "pip install pytest"},
-				{Language: "typescript", ToolName: "vitest each", ProbeBin: "npx", ProbeArgs: []string{"--no-install", "vitest", "--version"}, DefaultCmd: "npx vitest run", RequiresHarness: true, HarnessKey: "ts_tests", HarnessHint: "使用 it.each([...])", ReportFormat: "json", InstallHint: "npm i -D vitest"},
+				{Language: "typescript", ToolName: "vp test each", ProbeBin: "vp", DefaultCmd: "vp test run", RequiresHarness: true, HarnessKey: "ts_tests", HarnessHint: "使用 it.each([...])", ReportFormat: "json", InstallHint: "vp install (Vite+ 内置 Vitest 5.1)"},
 			},
 			Metrics: []CodeMetricSpec{
 				{Name: "tests_passed", Unit: "count", Direction: DirHigherIsBetter, Description: "通过的参数化向量行数"},
@@ -459,7 +460,7 @@ func coreCodeTechniques() []CodeTechniqueSpec {
 				{Language: "rust", ToolName: "combinatorial generator", ProbeBin: "cargo", ProbeArgs: []string{"--version"}, DefaultCmd: "cargo test --workspace -- combinatorial", RequiresHarness: true, HarnessKey: "combinatorial", HarnessHint: "构建成对/多因子正交组合测试 (含 combinatorial)", ReportFormat: "stdout", InstallHint: "使用 itertools/rstest 正交组合生成器"},
 				{Language: "go", ToolName: "go pairwise harness", ProbeBin: "go", ProbeArgs: []string{"version"}, DefaultCmd: "go test -run Combinatorial ./...", RequiresHarness: true, HarnessKey: "combinatorial", HarnessHint: "编写 TestCombinatorial* 成对因子组合测试", ReportFormat: "stdout", InstallHint: "Go 原生组合生成器"},
 				{Language: "python", ToolName: "allpairspy", ProbeBin: "pytest", ProbeArgs: []string{"--version"}, DefaultCmd: "pytest -k combinatorial", RequiresHarness: true, HarnessKey: "combinatorial", HarnessHint: "使用 allpairspy 生成成对参数组合", ReportFormat: "junit", InstallHint: "pip install allpairspy pytest"},
-				{Language: "typescript", ToolName: "pairwise harness", ProbeBin: "npx", ProbeArgs: []string{"--no-install", "vitest", "--version"}, DefaultCmd: "npx vitest run -t combinatorial", RequiresHarness: true, HarnessKey: "combinatorial", HarnessHint: "编写成对选项矩阵组合测试", ReportFormat: "json", InstallHint: "npm i -D vitest"},
+				{Language: "typescript", ToolName: "pairwise harness (vp test)", ProbeBin: "vp", DefaultCmd: "vp test run -t combinatorial", RequiresHarness: true, HarnessKey: "combinatorial", HarnessHint: "编写成对选项矩阵组合测试", ReportFormat: "json", InstallHint: "vp install (Vite+ 内置 Vitest 5.1)"},
 			},
 			Metrics: []CodeMetricSpec{
 				{Name: "tests_passed", Unit: "count", Direction: DirHigherIsBetter, Description: "通过的因子组合用例数"},

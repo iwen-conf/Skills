@@ -86,6 +86,7 @@ MANAGED_SCRIPTS = (
     "scripts/sync.sh",
     "scripts/sync_engine.py",
     "scripts/install_arc.sh",
+    "scripts/install_verify_provers.sh",
     "scripts/arc-wave.py",
     "skills/arc-code/scripts/gate.sh",
     "skills/arc-code/scripts/gate_helper.py",

@@ -16,7 +16,7 @@ import (
 func printFormalUsage() {
 	// 1. 打印形式化验证四大核心子命令及其参数契约
 	fmt.Fprintln(os.Stderr, `Usage:
-  arc verify formal check           [--repo DIR] [--spec FILE] [--api-closure FILE] [--tool auto|tlc|apalache|quint|closure] [--timeout SEC] [--format json|ai-md] [--db PATH]
+  arc verify formal check           [--repo DIR] [--spec FILE] [--api-closure FILE] [--tool auto|tlc|apalache|quint|closure|z3] [--timeout SEC] [--format json|ai-md] [--db PATH]
   arc verify formal gate-closure    --manifest <file.api-closure.yaml> --spec <file.closure.yaml|file.qnt|file.tla> [--story FILE] [--repo DIR] [--format json|ai-md] [--db PATH]
   arc verify formal derive          --spec <file.closure.yaml|file.qnt|file.tla|trace.itf.json> [--out-story FILE] [--out-test FILE] [--lang go|rust|typescript|python] [--format json|yaml|ai-md]
   arc verify formal validate-trace  --spec <file.closure.yaml|trace.itf.json> [--story ID] [--run ID] [--trace-file FILE] [--format json|ai-md] [--db PATH]
@@ -65,9 +65,9 @@ func cmdFormalCheck(args []string) int {
 	// 1. 解析仓库路径、显式规格路径、引擎偏好与账本路径
 	fl := flag.NewFlagSet("formal check", flag.ContinueOnError)
 	repoDir := fl.String("repo", ".", "repository root")
-	specPath := fl.String("spec", "", "optional single .tla/.qnt/.closure.yaml spec path")
+	specPath := fl.String("spec", "", "optional single .tla/.qnt/.closure.yaml/.smt2 spec path")
 	apiClosurePath := fl.String("api-closure", "", "optional .api-closure.yaml manifest for zero-omission completeness gate")
-	tool := fl.String("tool", "auto", "engine preference: auto | tlc | apalache | quint | closure")
+	tool := fl.String("tool", "auto", "engine preference: auto | tlc | apalache | quint | closure | z3")
 	timeoutSec := fl.Int("timeout", 120, "per-spec model check timeout seconds")
 	format := fl.String("format", "json", "output format: json | ai-md")
 	dbPath := fl.String("db", defaultVerifyDB, "ledger database path")

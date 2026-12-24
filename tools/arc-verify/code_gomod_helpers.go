@@ -105,7 +105,7 @@ func isLanguageHarnessReady(profile *RepoCodeProfile, lang, harnessKey string) b
 	if harnessKey == "proptest" || strings.HasPrefix(harnessKey, "go_") || strings.HasPrefix(harnessKey, "py_") ||
 		strings.HasPrefix(harnessKey, "ts_") || strings.HasPrefix(harnessKey, "c_") || strings.HasPrefix(harnessKey, "rust_") ||
 		harnessKey == "fuzz_targets" || harnessKey == "bench_targets" || harnessKey == "insta" || harnessKey == "loom" ||
-		harnessKey == "rstest" || harnessKey == "kani" || harnessKey == "cbmc" ||
+		harnessKey == "rstest" || harnessKey == "kani" || harnessKey == "cbmc" || harnessKey == "z3_smt" ||
 		harnessKey == "formal_spec" || harnessKey == "api_contract" || harnessKey == "sql_migrations" || harnessKey == "ui_a11y" {
 		return len(profile.DetectedHarnesses[harnessKey]) > 0
 	}

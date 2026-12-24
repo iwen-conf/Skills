@@ -6,11 +6,12 @@ Dual-kernel formal assurance playbook for `arc-plan` + `arc-verify`: combine **Q
 
 | Layer | Spec Artifact | Checker Engine | What It Proves | Missing Tool Behavior |
 |---|---|---|---|---|
-| **Quint (AI-Friendly TLA+)** | `docs/01-系统设计/<domain>.qnt` | `quint verify --out-itf=...` (Apalache/simulator) | Type-checked data invariants, conservation math, temporal liveness, standard **ITF JSON counterexamples** | `BLOCKED` (`npm i -g @informalsystems/quint`) |
-| **Native TLA+ / PlusCal** | `docs/01-系统设计/<domain>.tla` + `.cfg` | `tlc` (`TLA2TOOLS_JAR`) / `apalache-mc check` | Exhaustive explicit-state or symbolic SMT verification of `Init /\ [][Next]_vars /\ WF_vars(Next)` | `BLOCKED` (`brew install tlaps` / `apalache-mc`) |
-| **Enhanced Business Closure** | `docs/01-系统设计/<domain>.closure.yaml` | `check_closure.py check` (zero-dep Python stdlib) | R1–R23: data `variables`, safe AST `guard`/`expr` invariants, R21 async/crash interleaving, R22 SCC livelock & `liveness`, R23 `tx_scopes` atomic Action folding | Built-in (`export-tla` / `export-quint` / `export-story`) |
+| **Native Z3 Key-Logic Proof (L3)** | `docs/01-系统设计/<domain>.smt2` | `z3 -smt2` (`arc verify formal check --tool z3`) | Refutation proofs (`assert (not Inv)` -> `unsat`) for billing, quota, rounding, RBAC/ABAC & CAS predicates across Go/TS/Py/Rust/C++ with parsed `(get-model)` counterexamples | `BLOCKED` (`brew install z3` or `bash scripts/install_verify_provers.sh`) |
+| **Quint (AI-Friendly TLA+, L4)** | `docs/01-系统设计/<domain>.qnt` | `quint verify --out-itf=...` (Apalache/simulator) | Type-checked data invariants, conservation math, temporal liveness, standard **ITF JSON counterexamples** | `BLOCKED` (`vp install -g @informalsystems/quint`) |
+| **Native TLA+ / PlusCal (L4)** | `docs/01-系统设计/<domain>.tla` + `.cfg` | `tlc` (`TLA2TOOLS_JAR`) / `apalache-mc check` | Exhaustive explicit-state or symbolic SMT verification of `Init /\ [][Next]_vars /\ WF_vars(Next)` | `BLOCKED` (`bash scripts/install_verify_provers.sh` / `apalache-mc`) |
+| **Enhanced Business Closure (L4)** | `docs/01-系统设计/<domain>.closure.yaml` | `check_closure.py check` (zero-dep Python stdlib) | R1–R23: data `variables`, safe AST `guard`/`expr` invariants, R21 async/crash interleaving, R22 SCC livelock & `liveness`, R23 `tx_scopes` atomic Action folding | Built-in (`export-tla` / `export-quint` / `export-story`) |
 | **API Transitive Closure & Completeness Gate** | `docs/01-系统设计/<domain>.api-closure.yaml` | `arc verify scan-closure` + `arc verify formal gate-closure` (pure Go AST + polyglot) | Fixed-point API call tree + SCC cycles (`R13`), per-layer DB/CAS + multi-hop FKs, `TxManager` atomic vs cross-tx splits (`R20`/`R21`), zero-omission `G1`–`G6` gate | Built-in (marks ambiguous dynamic dispatch `UNRESOLVED_DYNAMIC_EDGE`, never silent skip) |
-| **Language-Level Bounded Proof** | `#[kani::proof]`, `__CPROVER_`, `CrossHair` | `cargo kani`, `cbmc`, `crosshair check .` | Memory/arithmetic overflow, UB freedom, function-level SMT pre/post-conditions | `BLOCKED` with exact install command |
+| **Language-Level Bounded Proof (L3)** | `*.smt2`, `#[kani::proof]`, `__CPROVER_`, `CrossHair` | `z3`, `cargo kani`, `cbmc`, `crosshair check .` | Memory/arithmetic overflow, UB freedom, function-level SMT pre/post-conditions | `BLOCKED` with exact install command |
 | **Concurrent Linearizability** | Concurrent op history JSON/JSONL | `arc verify formal linearizability` (pure Go) | Proves sequential linearization witness for `register`, `kv`, `cas-ledger` (non-negative + idempotency), `lock` | Built-in (`BLOCKED` if solver budget exceeded) |
 
 ## 2. Closed-Loop Workflow (`Spec -> Model Check -> Derive -> Run -> Trace Validate`)
@@ -18,6 +19,7 @@ Dual-kernel formal assurance playbook for `arc-plan` + `arc-verify`: combine **Q
 1. **Extract Transitive API Closure & Author Spec**:
    ```bash
    arc verify scan-closure "POST /api/v1/orders/:id/pay" --repo . --domain <slug> --out docs/01-系统设计/<slug>.api-closure.yaml
+   python3 ~/.agents/skills/arc-plan/scripts/docs_scaffold.py init --repo . --kind z3    --title "<关键逻辑证明>" --domain <slug>
    python3 ~/.agents/skills/arc-plan/scripts/docs_scaffold.py init --repo . --kind quint --title "<领域协议>" --domain <slug>
    python3 ~/.agents/skills/arc-plan/scripts/docs_scaffold.py init --repo . --kind tla   --title "<领域协议>" --domain <slug>
    python3 ~/.agents/skills/arc-plan/scripts/check_closure.py export-tla   docs/01-系统设计/<slug>.closure.yaml --out docs/01-系统设计/<slug>.tla

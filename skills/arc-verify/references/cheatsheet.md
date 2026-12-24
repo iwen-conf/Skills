@@ -90,7 +90,7 @@ arc verify code explain  --plan <plan_id> [--run <run_id>] [--format ai-md]
 arc verify code gate     --plan <plan_id> [--min-tier P0|P1|P2|P3] [--require-overlooked] [--format ai-md]
 arc verify code snapshot --plan <plan_id> --out <empty_dir>
 arc verify audit-tests   --repo . [--format ai-md]                               # Built-in anti-slop zero-assertion gate
-arc verify formal check           --repo . [--spec FILE] [--api-closure FILE] [--tool auto|tlc|apalache|quint|closure] [--format ai-md]
+arc verify formal check           --repo . [--spec FILE] [--api-closure FILE] [--tool auto|tlc|apalache|quint|closure|z3] [--format ai-md]
 arc verify formal gate-closure    --manifest <domain>.api-closure.yaml --spec <spec> [--story <story.yaml>] [--format ai-md]
 arc verify formal derive          --spec <spec> [--out-story FILE] [--out-test FILE] [--lang go|rust|typescript|python]
 arc verify formal validate-trace  --spec <spec|itf> [--story <id> | --trace-file <jsonl>] [--format ai-md]

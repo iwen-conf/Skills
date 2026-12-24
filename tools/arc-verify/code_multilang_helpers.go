@@ -39,11 +39,15 @@ func scanExtendedRepoArtifacts(
 	addHarness func(key, path string),
 	addSignal func(sig, evidence, file string, line int),
 ) {
-	// 1. 识别 TLA+/Quint/业务闭环形式化状态模型文件
+	// 1. 识别 TLA+/Quint/业务闭环状态模型文件与 Z3 SMT-LIB2 (.smt2) 关键逻辑证明文件
 	if ext == ".tla" || ext == ".qnt" || strings.HasSuffix(lowBase, ".closure.yaml") || strings.HasSuffix(lowBase, ".closure.yml") {
 		addHarness("formal_spec", rel)
 		addSignal("has_formal_spec", "formal spec "+rel, rel, 1)
 		addSignal("has_state_machine_or_protocol", "formal state model "+rel, rel, 1)
+	}
+	if ext == ".smt2" {
+		addHarness("z3_smt", rel)
+		addSignal("has_formal_harness", "z3 smt2 proof "+rel, rel, 1)
 	}
 	// 2. 识别 OpenAPI/Swagger/Protobuf 契约与 Buf 配置
 	if lowBase == "openapi.yaml" || lowBase == "openapi.yml" || lowBase == "openapi.json" ||
@@ -162,8 +166,8 @@ func probeExtendedToolBins(cache *toolProbeCache) {
 
 	// 2. 扫描扩展形式化、API契约、SQL审计与移动端CLI二进制
 	extraBins := []string{
-		"tlc", "apalache-mc", "quint", "java", "crosshair",
-		"schemathesis", "oasdiff", "buf", "squawk", "sqlfluff",
+		"z3", "tlc", "apalache-mc", "quint", "java", "crosshair",
+		"vp", "bun", "schemathesis", "oasdiff", "buf", "squawk", "sqlfluff",
 		"gradle", "detekt", "hvigorw", "codelinter",
 	}
 	for _, bin := range extraBins {
@@ -182,7 +186,7 @@ func probeExtendedToolBins(cache *toolProbeCache) {
 func isBuiltinSelfHostedTool(toolName string) bool {
 	// 1. 匹配内置反假绿门禁与形式化模型检查入口
 	switch strings.TrimSpace(toolName) {
-	case "arc-test-quality-audit", "arc-formal-check":
+	case "arc-test-quality-audit", "arc-formal-check", "arc-formal-z3":
 		return true
 	default:
 		return false
@@ -293,6 +297,11 @@ func evaluateTechniqueForLanguages(
 			item.HarnessRequired = true
 			harnessReady = isLanguageHarnessReady(profile, lang, adapter.HarnessKey)
 			if !harnessReady && spec.ID == "property" && isLanguageHarnessReady(profile, lang, "proptest") {
+				harnessReady = true
+			}
+			if !harnessReady && spec.ID == "formal_verification" && (isLanguageHarnessReady(profile, lang, "z3_smt") ||
+				(lang == "go" && isLanguageHarnessReady(profile, lang, "go_formal")) ||
+				(lang == "typescript" && isLanguageHarnessReady(profile, lang, "ts_formal"))) {
 				harnessReady = true
 			}
 		}

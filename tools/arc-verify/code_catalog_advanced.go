@@ -28,7 +28,7 @@ func advancedCodeTechniques() []CodeTechniqueSpec {
 				{Language: "rust", ToolName: "loom", ProbeBin: "cargo", ProbeArgs: []string{"--version"}, DefaultCmd: "RUSTFLAGS=\"--cfg loom\" cargo test --release -- loom", RequiresHarness: true, HarnessKey: "loom", HarnessHint: "添加 loom 依赖并编写 loom::model(|| ...) 并发调度交错测试", ReportFormat: "stdout", InstallHint: "cargo add --dev loom"},
 				{Language: "go", ToolName: "go test -race", ProbeBin: "go", ProbeArgs: []string{"version"}, DefaultCmd: "go test -race -count=5 ./...", ReportFormat: "stdout", InstallHint: "启用 CGO 与 Go -race 检测器"},
 				{Language: "python", ToolName: "pytest concurrent", ProbeBin: "pytest", ProbeArgs: []string{"--version"}, DefaultCmd: "pytest -k concurrent", RequiresHarness: true, HarnessKey: "concurrent", HarnessHint: "编写多线程/asyncio 栅栏交错测试", ReportFormat: "junit", InstallHint: "pip install pytest"},
-				{Language: "typescript", ToolName: "vitest concurrent", ProbeBin: "npx", ProbeArgs: []string{"--no-install", "vitest", "--version"}, DefaultCmd: "npx vitest run -t concurrent", RequiresHarness: true, HarnessKey: "concurrent", HarnessHint: "编写 Promise.all 竞争与并发约束测试", ReportFormat: "json", InstallHint: "npm i -D vitest"},
+				{Language: "typescript", ToolName: "vp test concurrent", ProbeBin: "vp", DefaultCmd: "vp test run -t concurrent", RequiresHarness: true, HarnessKey: "concurrent", HarnessHint: "编写 Promise.all 竞争与并发约束测试", ReportFormat: "json", InstallHint: "vp install (Vite+ 内置 Vitest 5.1)"},
 			},
 			Metrics: []CodeMetricSpec{
 				{Name: "tests_passed", Unit: "count", Direction: DirHigherIsBetter, Description: "并发调度交错通过组数"},
@@ -102,7 +102,7 @@ func advancedCodeTechniques() []CodeTechniqueSpec {
 			Tools: []CodeToolAdapter{
 				{Language: "rust", ToolName: "criterion / divan", ProbeBin: "cargo", ProbeArgs: []string{"--version"}, DefaultCmd: "cargo bench --workspace", RequiresHarness: true, HarnessKey: "bench_targets", HarnessHint: "添加 criterion/divan 并在 benches/*.rs 编写基准测试", ReportFormat: "json", InstallHint: "cargo add --dev criterion"},
 				{Language: "go", ToolName: "go test -bench", ProbeBin: "go", ProbeArgs: []string{"version"}, DefaultCmd: "go test -bench=. -benchmem -run=^$ ./...", RequiresHarness: true, HarnessKey: "go_bench", HarnessHint: "编写 func BenchmarkXxx(b *testing.B)", ReportFormat: "stdout", InstallHint: "Go 原生 testing.B"},
-				{Language: "typescript", ToolName: "vitest bench", ProbeBin: "npx", ProbeArgs: []string{"--no-install", "vitest", "--version"}, DefaultCmd: "npx vitest bench --run", RequiresHarness: true, HarnessKey: "ts_bench", HarnessHint: "创建 *.bench.ts 性能基准文件", ReportFormat: "json", InstallHint: "npm i -D vitest"},
+				{Language: "typescript", ToolName: "vp test bench", ProbeBin: "vp", DefaultCmd: "vp test bench --run", RequiresHarness: true, HarnessKey: "ts_bench", HarnessHint: "创建 *.bench.ts 性能基准文件", ReportFormat: "json", InstallHint: "vp install (Vite+ 内置 Vitest 5.1)"},
 				{Language: "python", ToolName: "pytest-benchmark", ProbeBin: "pytest", ProbeArgs: []string{"--version"}, DefaultCmd: "pytest --benchmark-only", RequiresHarness: true, HarnessKey: "py_bench", HarnessHint: "使用 pytest-benchmark fixture 编写基准测试", ReportFormat: "json", InstallHint: "pip install pytest-benchmark"},
 			},
 			Metrics: []CodeMetricSpec{
@@ -126,7 +126,7 @@ func advancedCodeTechniques() []CodeTechniqueSpec {
 				{Language: "rust", ToolName: "custom stress harness", ProbeBin: "cargo", ProbeArgs: []string{"--version"}, DefaultCmd: "cargo test --release --workspace -- stress", RequiresHarness: true, HarnessKey: "stress", HarnessHint: "编写高并发/极限负载测试驱动 (test name 含 stress)", ReportFormat: "json", InstallHint: "仓库自建压力测试 Harness"},
 				{Language: "go", ToolName: "go stress harness", ProbeBin: "go", ProbeArgs: []string{"version"}, DefaultCmd: "go test -race -run Stress ./...", RequiresHarness: true, HarnessKey: "stress", HarnessHint: "编写 TestStress* 极限并发与队列背压测试", ReportFormat: "json", InstallHint: "Go testing"},
 				{Language: "python", ToolName: "pytest stress", ProbeBin: "pytest", ProbeArgs: []string{"--version"}, DefaultCmd: "pytest -k stress", RequiresHarness: true, HarnessKey: "stress", HarnessHint: "编写 test_stress_* 压力验证用例", ReportFormat: "json", InstallHint: "pip install pytest"},
-				{Language: "typescript", ToolName: "vitest stress", ProbeBin: "npx", ProbeArgs: []string{"--no-install", "vitest", "--version"}, DefaultCmd: "npx vitest run -t stress", RequiresHarness: true, HarnessKey: "stress", HarnessHint: "编写 stress 极限负载用例", ReportFormat: "json", InstallHint: "npm i -D vitest"},
+				{Language: "typescript", ToolName: "vp test stress", ProbeBin: "vp", DefaultCmd: "vp test run -t stress", RequiresHarness: true, HarnessKey: "stress", HarnessHint: "编写 stress 极限负载用例", ReportFormat: "json", InstallHint: "vp install (Vite+ 内置 Vitest 5.1)"},
 			},
 			Metrics: []CodeMetricSpec{
 				{Name: "crashes", Unit: "count", Direction: DirExactZero, Description: "高负载下发生的 panic/OOM/崩溃次数"},
@@ -150,7 +150,7 @@ func advancedCodeTechniques() []CodeTechniqueSpec {
 				{Language: "rust", ToolName: "custom soak harness", ProbeBin: "cargo", ProbeArgs: []string{"--version"}, DefaultCmd: "cargo test --release --workspace -- soak", RequiresHarness: true, HarnessKey: "soak", HarnessHint: "编写长稳循环压测并上报 rss_growth_pct (test name 含 soak)", ReportFormat: "json", InstallHint: "仓库自建稳定性测试 Harness"},
 				{Language: "go", ToolName: "go soak harness", ProbeBin: "go", ProbeArgs: []string{"version"}, DefaultCmd: "go test -run Soak ./...", RequiresHarness: true, HarnessKey: "soak", HarnessHint: "编写 TestSoak* 内存/Goroutine/FD 泄漏检测用例", ReportFormat: "json", InstallHint: "Go testing + runtime.MemStats"},
 				{Language: "python", ToolName: "pytest soak", ProbeBin: "pytest", ProbeArgs: []string{"--version"}, DefaultCmd: "pytest -k soak", RequiresHarness: true, HarnessKey: "soak", HarnessHint: "编写 test_soak_* 资源泄漏长稳测试", ReportFormat: "json", InstallHint: "pip install pytest"},
-				{Language: "typescript", ToolName: "vitest soak", ProbeBin: "npx", ProbeArgs: []string{"--no-install", "vitest", "--version"}, DefaultCmd: "npx vitest run -t soak", RequiresHarness: true, HarnessKey: "soak", HarnessHint: "编写 soak 资源增长检查测试", ReportFormat: "json", InstallHint: "npm i -D vitest"},
+				{Language: "typescript", ToolName: "vp test soak", ProbeBin: "vp", DefaultCmd: "vp test run -t soak", RequiresHarness: true, HarnessKey: "soak", HarnessHint: "编写 soak 资源增长检查测试", ReportFormat: "json", InstallHint: "vp install (Vite+ 内置 Vitest 5.1)"},
 			},
 			Metrics: []CodeMetricSpec{
 				{Name: "rss_growth_pct", Unit: "pct", Direction: DirLowerIsBetter, Description: "长稳执行窗口期 RSS 内存增长率"},
@@ -173,7 +173,7 @@ func advancedCodeTechniques() []CodeTechniqueSpec {
 			Tools: []CodeToolAdapter{
 				{Language: "rust", ToolName: "clippy", ProbeBin: "cargo", ProbeArgs: []string{"clippy", "--version"}, DefaultCmd: "cargo clippy --workspace --all-targets -- -D warnings", ReportFormat: "sarif", InstallHint: "rustup component add clippy"},
 				{Language: "go", ToolName: "golangci-lint", ProbeBin: "golangci-lint", ProbeArgs: []string{"version"}, DefaultCmd: "golangci-lint run", ReportFormat: "json", InstallHint: "go install github.com/golangci/golangci-lint/cmd/golangci-lint@latest (回退 go vet ./...)"},
-				{Language: "typescript", ToolName: "tsc", ProbeBin: "npx", ProbeArgs: []string{"--no-install", "tsc", "--version"}, DefaultCmd: "npx tsc --noEmit", ReportFormat: "stdout", InstallHint: "npm i -D typescript"},
+				{Language: "typescript", ToolName: "vp check", ProbeBin: "vp", DefaultCmd: "vp check", ReportFormat: "stdout", InstallHint: "vp install (Vite+ 内置 Oxfmt/Oxlint/类型检查)"},
 				{Language: "python", ToolName: "ruff", ProbeBin: "ruff", ProbeArgs: []string{"--version"}, DefaultCmd: "ruff check .", ReportFormat: "json", InstallHint: "pip install ruff"},
 				{Language: "c_cpp", ToolName: "clang-tidy", ProbeBin: "clang-tidy", ProbeArgs: []string{"--version"}, DefaultCmd: `files=$(find . -maxdepth 4 -not -path '*/.*' -not -path './build*' \( -name '*.c' -o -name '*.cc' -o -name '*.cpp' \) | head -n 50); [ -n "$files" ] || { echo "no C/C++ files found"; exit 1; }; clang-tidy --quiet $files`, ReportFormat: "stdout", InstallHint: "安装 LLVM clang-tidy"},
 				{Language: "kotlin", ToolName: "detekt / gradle lint", ProbeBin: "detekt", ProbeArgs: []string{"--version"}, DefaultCmd: "detekt", ReportFormat: "sarif", InstallHint: "brew install detekt 或配置 ./gradlew detekt"},
@@ -249,11 +249,11 @@ func advancedCodeTechniques() []CodeTechniqueSpec {
 			TriggerSignals:     []string{"has_formal_harness", "has_unsafe_or_ffi", "has_critical_core_logic"},
 			RiskPromoteSignals: []string{"has_formal_harness"},
 			Tools: []CodeToolAdapter{
-				{Language: "rust", ToolName: "Kani / Verus / Prusti", ProbeBin: "cargo", ProbeArgs: []string{"kani", "--version"}, DefaultCmd: "cargo kani --workspace", RequiresHarness: true, HarnessKey: "kani", HarnessHint: "编写 #[kani::proof] 验证证明入口", ReportFormat: "stdout", InstallHint: "cargo install --locked kani-verifier && cargo kani setup"},
-				{Language: "c_cpp", ToolName: "CBMC", ProbeBin: "cbmc", ProbeArgs: []string{"--version"}, DefaultCmd: `files=$(grep -rlE '__CPROVER_' . --include='*.c' --include='*.cpp' 2>/dev/null); [ -n "$files" ] || { echo "no CBMC __CPROVER_ harness found"; exit 1; }; cbmc --bounds-check --pointer-check $files`, RequiresHarness: true, HarnessKey: "cbmc", HarnessHint: "编写 __CPROVER_assert 验证函数入口", ReportFormat: "stdout", InstallHint: "安装 CBMC 形式化模型检查器"},
-				{Language: "python", ToolName: "CrossHair (Z3 SMT)", ProbeBin: "crosshair", ProbeArgs: []string{"--version"}, DefaultCmd: "crosshair check .", RequiresHarness: true, HarnessKey: "py_crosshair", HarnessHint: "使用 icontract/deal/PEP-316 post: 契约注释或 CrossHair 符号验证入口", ReportFormat: "stdout", InstallHint: "pip install crosshair-tool"},
-				{Language: "go", ToolName: "Go Bounded Proof / TLA+ Bridge", ProbeBin: "go", ProbeArgs: []string{"version"}, DefaultCmd: "go test -race -run 'Formal|Proof' ./...", RequiresHarness: true, HarnessKey: "go_formal", HarnessHint: "编写 Test*Formal* / Test*Proof* 穷举状态验证或配套 .qnt/.tla 模型", ReportFormat: "stdout", InstallHint: "Go 原生测试 + arc verify formal"},
-				{Language: "typescript", ToolName: "TS Exhaustive Formal Proof", ProbeBin: "npx", ProbeArgs: []string{"--no-install", "vitest", "--version"}, DefaultCmd: "npx vitest run -t formal", RequiresHarness: true, HarnessKey: "ts_formal", HarnessHint: "编写带穷举不变量断言的 formal 校验用例或配套 .qnt/.tla 规格", ReportFormat: "json", InstallHint: "npm i -D vitest fast-check"},
+				{Language: "rust", ToolName: "Kani / Z3 SMT", ProbeBin: "cargo", ProbeArgs: []string{"kani", "--version"}, DefaultCmd: "cargo kani --workspace", RequiresHarness: true, HarnessKey: "kani", HarnessHint: "编写 #[kani::proof] 证明入口或 *.smt2 Z3 关键逻辑证明", ReportFormat: "stdout", InstallHint: "cargo install --locked kani-verifier (或 brew install z3)"},
+				{Language: "c_cpp", ToolName: "CBMC / Z3 SMT", ProbeBin: "cbmc", ProbeArgs: []string{"--version"}, DefaultCmd: `files=$(grep -rlE '__CPROVER_' . --include='*.c' --include='*.cpp' 2>/dev/null); [ -n "$files" ] || { echo "no CBMC __CPROVER_ harness found"; exit 1; }; cbmc --bounds-check --pointer-check $files`, RequiresHarness: true, HarnessKey: "cbmc", HarnessHint: "编写 __CPROVER_assert 入口或 *.smt2 Z3 证明", ReportFormat: "stdout", InstallHint: "安装 CBMC 或 brew install z3"},
+				{Language: "python", ToolName: "CrossHair / Z3 SMT", ProbeBin: "crosshair", ProbeArgs: []string{"--version"}, DefaultCmd: "crosshair check .", RequiresHarness: true, HarnessKey: "py_crosshair", HarnessHint: "编写 *.smt2 Z3 关键逻辑证明或 icontract/CrossHair 契约", ReportFormat: "stdout", InstallHint: "brew install z3 / pip install crosshair-tool"},
+				{Language: "go", ToolName: "Z3 SMT / Go Bounded Proof", ProbeBin: "z3", ProbeArgs: []string{"--version"}, DefaultCmd: "arc verify formal check --repo . --tool z3", RequiresHarness: true, HarnessKey: "z3_smt", HarnessHint: "编写 docs/01-系统设计/<domain>.smt2 Z3 关键逻辑证明（或 Test*Formal* 穷举证明）", ReportFormat: "stdout", InstallHint: "brew install z3 (或 bash scripts/install_verify_provers.sh)"},
+				{Language: "typescript", ToolName: "Z3 SMT / TS Formal Proof", ProbeBin: "z3", ProbeArgs: []string{"--version"}, DefaultCmd: "arc verify formal check --repo . --tool z3", RequiresHarness: true, HarnessKey: "z3_smt", HarnessHint: "编写 docs/01-系统设计/<domain>.smt2 Z3 关键逻辑证明（或 vp test -t formal）", ReportFormat: "json", InstallHint: "brew install z3 (或 bash scripts/install_verify_provers.sh)"},
 			},
 			Metrics: []CodeMetricSpec{
 				{Name: "proofs_verified", Unit: "count", Direction: DirHigherIsBetter, Description: "数学证明成立的 proof harness 数"},
@@ -277,7 +277,7 @@ func advancedCodeTechniques() []CodeTechniqueSpec {
 				{Language: "rust", ToolName: "proptest-state-machine", ProbeBin: "cargo", ProbeArgs: []string{"--version"}, DefaultCmd: "cargo test --workspace -- model_based", RequiresHarness: true, HarnessKey: "model_based", HarnessHint: "编写状态转移参考模型并按命令序列对比执行 (含 model_based)", ReportFormat: "stdout", InstallHint: "cargo add --dev proptest-state-machine"},
 				{Language: "go", ToolName: "rapid StateMachine", ProbeBin: "go", ProbeArgs: []string{"version"}, DefaultCmd: "go test -run ModelBased ./...", RequiresHarness: true, HarnessKey: "model_based", HarnessHint: "使用 rapid.StateMachineRules 编写状态模型测试", ReportFormat: "stdout", InstallHint: "go get pgregory.net/rapid"},
 				{Language: "python", ToolName: "hypothesis RuleBasedStateMachine", ProbeBin: "pytest", ProbeArgs: []string{"--version"}, DefaultCmd: "pytest -k model_based", RequiresHarness: true, HarnessKey: "model_based", HarnessHint: "继承 RuleBasedStateMachine 编写状态模型校验", ReportFormat: "junit", InstallHint: "pip install hypothesis"},
-				{Language: "typescript", ToolName: "fast-check modelRun", ProbeBin: "npx", ProbeArgs: []string{"--no-install", "vitest", "--version"}, DefaultCmd: "npx vitest run -t model_based", RequiresHarness: true, HarnessKey: "model_based", HarnessHint: "使用 fc.modelRun 编写命令模型对比测试", ReportFormat: "json", InstallHint: "npm i -D fast-check"},
+				{Language: "typescript", ToolName: "fast-check modelRun (vp test)", ProbeBin: "vp", DefaultCmd: "vp test run -t model_based", RequiresHarness: true, HarnessKey: "model_based", HarnessHint: "使用 fc.modelRun 编写命令模型对比测试", ReportFormat: "json", InstallHint: "bun add -d fast-check"},
 			},
 			Metrics: []CodeMetricSpec{
 				{Name: "tests_passed", Unit: "count", Direction: DirHigherIsBetter, Description: "状态转移序列与模型一致的验证组数"},
@@ -323,7 +323,7 @@ func advancedCodeTechniques() []CodeTechniqueSpec {
 			Tools: []CodeToolAdapter{
 				{Language: "rust", ToolName: "cargo check feature matrix", ProbeBin: "cargo", ProbeArgs: []string{"--version"}, DefaultCmd: "cargo check --workspace --all-features && cargo check --workspace --no-default-features", ReportFormat: "stdout", InstallHint: "可选安装 cargo install cargo-hack 以执行全幂集检查"},
 				{Language: "go", ToolName: "go build cross-check", ProbeBin: "go", ProbeArgs: []string{"version"}, DefaultCmd: "go build ./... && GOOS=linux go vet ./...", ReportFormat: "stdout", InstallHint: "Go 原生交叉编译校验"},
-				{Language: "typescript", ToolName: "tsc matrix", ProbeBin: "npx", ProbeArgs: []string{"--no-install", "tsc", "--version"}, DefaultCmd: "npx tsc --noEmit", ReportFormat: "stdout", InstallHint: "npm i -D typescript"},
+				{Language: "typescript", ToolName: "vp check matrix", ProbeBin: "vp", DefaultCmd: "vp check", ReportFormat: "stdout", InstallHint: "vp install (Vite+ 内置类型与Lint检查)"},
 				{Language: "python", ToolName: "tox / pytest", ProbeBin: "pytest", ProbeArgs: []string{"--version"}, DefaultCmd: "pytest", ReportFormat: "junit", InstallHint: "pip install tox pytest"},
 			},
 			Metrics: []CodeMetricSpec{

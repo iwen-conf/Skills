@@ -460,6 +460,9 @@ func TestFormalCompletenessGateAndAutoPairedFormalCheck(t *testing.T) {
 	if err := os.MkdirAll(storyDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	scriptsDir := repoSkillsScriptsDir(t)
+	copyScriptFile(t, filepath.Join(scriptsDir, "check_closure.py"), filepath.Join(repo, "skills", "arc-plan", "scripts", "check_closure.py"))
+	copyScriptFile(t, filepath.Join(scriptsDir, "closure_formal.py"), filepath.Join(repo, "skills", "arc-plan", "scripts", "closure_formal.py"))
 
 	// Build a realistic API closure manifest with 2-table atomic TX-01, post-commit split, leaf points write, and 1 dynamic edge.
 	manifest := APIClosureManifest{

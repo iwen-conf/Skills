@@ -586,3 +586,90 @@ entities:
 		t.Fatalf("expected full repo formal run to PASS obligation 'all', got exit=%d handled=%v", exitAll, handled)
 	}
 }
+
+// TestZ3FormalProofPassCounterexampleAndEmptyGuard 验证Z3形式化证明通过、sat反例变量提取、空义务阻塞与P1差分提级
+func TestZ3FormalProofPassCounterexampleAndEmptyGuard(t *testing.T) {
+	repo := t.TempDir()
+	mockBin := t.TempDir()
+	mockZ3 := filepath.Join(mockBin, "z3")
+	z3Script := `#!/bin/sh
+spec="$2"
+if grep -q "TRIGGER_COUNTEREXAMPLE" "$spec"; then
+  printf 'sat\n(\n  (define-fun balance () Int\n    (- 5))\n  (define-fun fee () Int\n    105)\n)\n'
+  exit 0
+fi
+if grep -q "TRIGGER_EMPTY" "$spec"; then
+  printf '\n'
+  exit 0
+fi
+printf 'unsat\n(error "line 8 column 10: model is not available")\n'
+exit 0
+`
+	if err := os.WriteFile(mockZ3, []byte(z3Script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", mockBin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	designDir := filepath.Join(repo, "docs", "01-系统设计")
+	if err := os.MkdirAll(designDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "go.mod"), []byte("module z3demo\ngo 1.24.0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "billing.go"), []byte("package z3demo\nfunc Settle(total int) int { return total }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Valid refutation proof (unsat) -> PASS and risk-promotes #23 formal_verification to REQUIRED/P0 in standard plan.
+	okSMT := filepath.Join(designDir, "billing.smt2")
+	if err := os.WriteFile(okSMT, []byte("(declare-const balance Int)\n(assert (>= balance 0))\n(assert (not (>= balance 0)))\n(check-sat)\n(get-model)\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	passRep, err := runFormalCheck(FormalCheckOptions{RepoRoot: repo, Tool: "z3"})
+	if err != nil {
+		t.Fatalf("runFormalCheck z3 pass: %v", err)
+	}
+	if passRep.Verdict != string(VerdictPass) || passRep.ProofsVerified != 1 || passRep.Results[0].StatesExplored != 1 {
+		t.Fatalf("expected Z3 PASS with 1 obligation verified, got %+v", passRep)
+	}
+
+	stdPlan, err := buildCodeVerifyPlan(repo, CodePlanOptions{Profile: ProfileStandard, ProbeTools: true})
+	if err != nil {
+		t.Fatalf("buildCodeVerifyPlan with smt2: %v", err)
+	}
+	var fvTech PlannedTechnique
+	for _, tech := range stdPlan.Techniques {
+		if tech.TechniqueID == "formal_verification" {
+			fvTech = tech
+		}
+	}
+	if fvTech.Status != SelectRequired || !fvTech.PromotedByRisk || fvTech.ToolName != "arc-formal-z3" || !fvTech.ToolAvailable {
+		t.Fatalf("expected #23 formal_verification risk-promoted to REQUIRED via arc-formal-z3, got %+v", fvTech)
+	}
+
+	// 2. Counterexample found (sat) -> FAIL with parsed negative balance = "-5".
+	if err := os.WriteFile(okSMT, []byte("; TRIGGER_COUNTEREXAMPLE\n(check-sat)\n(get-model)\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	failRep, err := runFormalCheck(FormalCheckOptions{RepoRoot: repo, SpecPath: okSMT, Tool: "z3"})
+	if err != nil {
+		t.Fatalf("runFormalCheck z3 fail: %v", err)
+	}
+	if failRep.Verdict != string(VerdictFail) || len(failRep.Results[0].Counterexample) != 1 ||
+		failRep.Results[0].Counterexample[0].State["balance"] != "-5" || failRep.Results[0].Counterexample[0].State["fee"] != "105" {
+		t.Fatalf("expected Z3 FAIL with parsed counterexample balance=-5 fee=105, got %+v", failRep.Results[0])
+	}
+
+	// 3. Empty .smt2 without (check-sat) -> BLOCKED (anti-fake-green).
+	if err := os.WriteFile(okSMT, []byte("; TRIGGER_EMPTY\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	emptyRep, err := runFormalCheck(FormalCheckOptions{RepoRoot: repo, SpecPath: okSMT, Tool: "z3"})
+	if err != nil {
+		t.Fatalf("runFormalCheck z3 empty: %v", err)
+	}
+	if emptyRep.Verdict != string(VerdictBlocked) {
+		t.Fatalf("expected empty .smt2 to be BLOCKED, got %+v", emptyRep.Results[0])
+	}
+}

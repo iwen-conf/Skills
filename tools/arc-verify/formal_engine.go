@@ -32,7 +32,7 @@ type FormalCheckOptions struct {
 	SpecPath string
 	// APIClosurePath 可选显式指定的 API 闭包事实清单路径（*.api-closure.yaml|.json）
 	APIClosurePath string
-	// Tool 指定检查引擎（auto | tlc | apalache | quint | closure）
+	// Tool 指定检查引擎（auto | tlc | apalache | quint | closure | z3）
 	Tool string
 	// ArtifactDir 可选产物输出目录（用于保存 Quint ITF 轨迹与原始日志）
 	ArtifactDir string
@@ -61,7 +61,11 @@ func newFormalRunID() string {
 func runFormalCheck(opts FormalCheckOptions) (*FormalCheckReport, error) {
 	// 1. 解析目标仓库根目录并收集待验证的全部形式化规格文件
 	absRoot := canonicalRepoRoot(nonEmpty(opts.RepoRoot, "."))
-	specs, err := discoverFormalSpecs(absRoot, opts.SpecPath)
+	toolPref := strings.ToLower(strings.TrimSpace(opts.Tool))
+	if toolPref == "" {
+		toolPref = "auto"
+	}
+	specs, err := discoverFormalSpecsWithTool(absRoot, opts.SpecPath, toolPref)
 	if err != nil {
 		return nil, err
 	}
@@ -90,24 +94,24 @@ func runFormalCheck(opts FormalCheckOptions) (*FormalCheckReport, error) {
 	}
 	if len(specs) == 0 {
 		rep.Verdict = string(VerdictBlocked)
+		missingMsg := "仓库未发现 *.tla / *.qnt / *.closure.yaml / *.smt2 形式化规格"
+		if toolPref == "z3" {
+			missingMsg = "仓库未发现 *.smt2 Z3 形式化证明文件"
+		}
 		rep.Results = []FormalSpecResult{{
 			SpecPath:            absRoot,
 			Kind:                "none",
 			Engine:              "arc-formal-check",
 			Verdict:             string(VerdictBlocked),
-			MissingPrerequisite: "仓库未发现 *.tla / *.qnt / *.closure.yaml 形式化状态模型",
-			InstallHint:         "使用 docs_scaffold.py init --kind quint|tla|closure --domain <slug> 创建形式化模型",
+			MissingPrerequisite: missingMsg,
+			InstallHint:         "使用 docs_scaffold.py init --kind z3|quint|tla|closure --domain <slug> 创建形式化规格",
 		}}
 		rep.BlockedCount = 1
 		rep.ReceiptSHA256 = computeFormalReportSHA256(rep)
 		return rep, nil
 	}
 
-	// 2. 逐个分发到对应引擎（Quint / TLC / Apalache / check_closure.py）并汇总真实结果
-	toolPref := strings.ToLower(strings.TrimSpace(opts.Tool))
-	if toolPref == "" {
-		toolPref = "auto"
-	}
+	// 2. 逐个分发到对应引擎（Z3 / Quint / TLC / Apalache / check_closure.py）并汇总真实结果
 	for _, specPath := range specs {
 		// 先探测显式传入或同目录配对的 <stem>.api-closure.* 清单，透传给 check_closure.py 与零遗漏闸门
 		manifestPath, mErr := findCompanionAPIClosureManifest(absRoot, specPath, opts.APIClosurePath)
@@ -198,6 +202,19 @@ func runFormalCheck(opts FormalCheckOptions) (*FormalCheckReport, error) {
 // specs 按路径字典序排列的规格绝对路径切片
 // err 显式文件不存在或遍历失败错误
 func discoverFormalSpecs(absRoot, explicitSpec string) ([]string, error) {
+	// 1. 默认按 auto 策略发现全仓形式化规格
+	return discoverFormalSpecsWithTool(absRoot, explicitSpec, "auto")
+}
+
+// discoverFormalSpecsWithTool 按指定工具过滤策略发现仓库或显式路径下的形式化规格文件
+// 请求体
+// absRoot 仓库绝对路径
+// explicitSpec 显式指定的单文件路径（可为空）
+// toolPref 工具偏好（z3 时仅采集 .smt2；其余采集全量形式化规格）
+// 响应体
+// specs 按路径字典序排列的规格绝对路径切片
+// err 显式文件不存在或遍历失败错误
+func discoverFormalSpecsWithTool(absRoot, explicitSpec, toolPref string) ([]string, error) {
 	// 1. 显式指定单文件时直接校验存在性并返回
 	if strings.TrimSpace(explicitSpec) != "" {
 		p := explicitSpec
@@ -214,13 +231,15 @@ func discoverFormalSpecs(absRoot, explicitSpec string) ([]string, error) {
 		return []string{absP}, nil
 	}
 
-	// 2. 全仓遍历排除构建缓存与归档目录，收集 .tla / .qnt / .closure.yaml
+	// 2. 全仓遍历排除构建缓存与归档目录，收集 .tla / .qnt / .closure.yaml / .smt2
 	var specs []string
 	skipDirs := map[string]bool{
 		".git": true, "node_modules": true, "dist": true, "build": true,
 		"vendor": true, ".arc": true, ".venv": true, "target": true,
 		"__pycache__": true, "archive": true,
 	}
+	onlyZ3 := strings.EqualFold(strings.TrimSpace(toolPref), "z3")
+	onlyProtocol := strings.EqualFold(strings.TrimSpace(toolPref), "protocol")
 	err := filepath.WalkDir(absRoot, func(path string, d fs.DirEntry, werr error) error {
 		if werr != nil {
 			return nil
@@ -235,8 +254,15 @@ func discoverFormalSpecs(absRoot, explicitSpec string) ([]string, error) {
 		if strings.HasSuffix(low, ".api-closure.yaml") || strings.HasSuffix(low, ".api-closure.yml") {
 			return nil
 		}
+		if onlyZ3 {
+			if strings.HasSuffix(low, ".smt2") {
+				specs = append(specs, path)
+			}
+			return nil
+		}
 		if strings.HasSuffix(low, ".tla") || strings.HasSuffix(low, ".qnt") ||
-			strings.HasSuffix(low, ".closure.yaml") || strings.HasSuffix(low, ".closure.yml") {
+			strings.HasSuffix(low, ".closure.yaml") || strings.HasSuffix(low, ".closure.yml") ||
+			(!onlyProtocol && strings.HasSuffix(low, ".smt2")) {
 			specs = append(specs, path)
 		}
 		return nil
@@ -279,6 +305,8 @@ func findCompanionAPIClosureManifest(absRoot, specPath, explicitManifest string)
 		stem = base[:len(base)-len(".qnt")]
 	case strings.HasSuffix(low, ".tla"):
 		stem = base[:len(base)-len(".tla")]
+	case strings.HasSuffix(low, ".smt2"):
+		stem = base[:len(base)-len(".smt2")]
 	default:
 		return "", nil
 	}
@@ -320,6 +348,8 @@ func executeSingleFormalSpec(absRoot, specPath, toolPref, artDir, manifestPath s
 		return runQuintFormalSpec(absRoot, relPath, specPath, specSHA, artDir, timeoutSec)
 	case strings.HasSuffix(low, ".tla"):
 		return runTLAFormalSpec(absRoot, relPath, specPath, specSHA, toolPref, artDir, timeoutSec)
+	case strings.HasSuffix(low, ".smt2"):
+		return runZ3FormalSpec(absRoot, relPath, specPath, specSHA, timeoutSec)
 	default:
 		return FormalSpecResult{
 			SpecPath:            relPath,
@@ -344,7 +374,7 @@ func executeSingleFormalSpec(absRoot, specPath, toolPref, artDir, manifestPath s
 // 响应体
 // res 业务闭环模型检查收据
 func runClosureFormalSpec(absRoot, relPath, specPath, specSHA, artDir, manifestPath string, timeoutSec int) FormalSpecResult {
-	// 1. 定位 check_closure.py 脚本（优先当前仓库，其次全局 ~/.agents/skills）
+	// 1. 定位 check_closure.py 脚本（优先当前仓库，其次 ARC_SKILLS_DIR / Magpie Library / 遗留全局技能池）
 	res := FormalSpecResult{
 		SpecPath:   relPath,
 		SpecSHA256: specSHA,
@@ -354,8 +384,8 @@ func runClosureFormalSpec(absRoot, relPath, specPath, specSHA, artDir, manifestP
 	scriptPath := locateCheckClosureScript(absRoot)
 	if scriptPath == "" {
 		res.Verdict = string(VerdictBlocked)
-		res.MissingPrerequisite = "check_closure.py not found in repository or ~/.agents/skills/arc-plan/scripts/"
-		res.InstallHint = "运行 bash scripts/sync.sh 安装 arc-plan 脚本"
+		res.MissingPrerequisite = "check_closure.py not found in repository, ARC_SKILLS_DIR, Magpie Library, or ~/.agents/skills/arc-plan/scripts/"
+		res.InstallHint = "将 skills/arc-plan/scripts/check_closure.py 放入目标仓，或通过 Magpie Library 挂载 arc-plan"
 		return res
 	}
 	pyBin, err := exec.LookPath("python3")
@@ -603,7 +633,7 @@ func runTLAFormalSpec(absRoot, relPath, specPath, specSHA, toolPref, artDir stri
 		SpecPath:    relPath,
 		SpecSHA256:  specSHA,
 		Kind:        "tla",
-		InstallHint: "安装 TLA+/TLC (brew install tlaps 或配置 TLA2TOOLS_JAR) 或 apalache-mc",
+		InstallHint: "运行 bash scripts/install_verify_provers.sh 安装 tlc (tla2tools.jar)，或配置 TLA2TOOLS_JAR / apalache-mc",
 	}
 	cfgPath, hasCfg := resolveOrSynthesizeTLAConfig(specPath, artDir)
 
@@ -675,20 +705,26 @@ func runTLAFormalSpec(absRoot, relPath, specPath, specSHA, toolPref, artDir stri
 	return res
 }
 
-// locateCheckClosureScript 按仓库本地优先、全局 ~/.agents/skills 其次的顺序定位 check_closure.py
+// locateCheckClosureScript 按仓库本地优先、ARC_SKILLS_DIR / Magpie Library / 全局技能池其次的顺序定位 check_closure.py
 // 请求体
 // absRoot 仓库绝对路径
 // 响应体
 // path 找到的脚本绝对路径（未找到返回空串）
 func locateCheckClosureScript(absRoot string) string {
-	// 1. 依次检查仓库内、当前工作目录与用户全局技能池路径
+	// 1. 依次检查目标仓、当前工作目录、ARC_SKILLS_DIR、Magpie Library 与遗留 ~/.agents/skills 池
 	home, _ := os.UserHomeDir()
 	candidates := []string{
 		filepath.Join(absRoot, "skills", "arc-plan", "scripts", "check_closure.py"),
 		filepath.Join("skills", "arc-plan", "scripts", "check_closure.py"),
 	}
+	if envDir := strings.TrimSpace(os.Getenv("ARC_SKILLS_DIR")); envDir != "" {
+		candidates = append(candidates, filepath.Join(envDir, "arc-plan", "scripts", "check_closure.py"))
+	}
 	if home != "" {
-		candidates = append(candidates, filepath.Join(home, ".agents", "skills", "arc-plan", "scripts", "check_closure.py"))
+		candidates = append(candidates,
+			filepath.Join(home, ".config", "magpie", "library", "skills", "arc-plan", "scripts", "check_closure.py"),
+			filepath.Join(home, ".agents", "skills", "arc-plan", "scripts", "check_closure.py"),
+		)
 	}
 	for _, cand := range candidates {
 		if st, err := os.Stat(cand); err == nil && !st.IsDir() {

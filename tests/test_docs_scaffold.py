@@ -94,6 +94,7 @@ def test_init_supports_all_15_kinds_and_valid_closure(tmp_path: Path) -> None:
         ("closure", "订单状态机"),
         ("quint", "订单协议模型"),
         ("tla", "订单TLA规约"),
+        ("z3", "订单计费守恒Z3证明"),
         ("api", "订单接口契约"),
         ("task", "订单改版实施"),
         ("perf", "订单查询调优"),

@@ -115,6 +115,11 @@ func hydrateAdHocTechnique(spec CodeTechniqueSpec, plan *CodeVerifyPlan, cache *
 		if !item.HarnessReady && spec.ID == "property" && len(plan.Profile.DetectedHarnesses["proptest"]) > 0 {
 			item.HarnessReady = true
 		}
+		if !item.HarnessReady && spec.ID == "formal_verification" && (len(plan.Profile.DetectedHarnesses["z3_smt"]) > 0 ||
+			(plan.PrimaryLanguage == "go" && len(plan.Profile.DetectedHarnesses["go_formal"]) > 0) ||
+			(plan.PrimaryLanguage == "typescript" && len(plan.Profile.DetectedHarnesses["ts_formal"]) > 0)) {
+			item.HarnessReady = true
+		}
 		if !item.HarnessReady {
 			item.MissingPrerequisite = adapter.HarnessHint
 		}
@@ -420,6 +425,53 @@ func tryExecuteBuiltInTechnique(rec CodeResultRecord, tech PlannedTechnique, rep
 			rec.MissingPrerequisite = nonEmpty(strings.Join(reasons, "; "), "formal tool or spec missing")
 		}
 		_ = os.WriteFile(filepath.Join(artDir, "formal-report.json"), append(rawJSON, '\n'), 0o644)
+		_ = os.WriteFile(filepath.Join(artDir, "output.log"), append(rawJSON, '\n'), 0o644)
+		if mJSON, mErr := json.MarshalIndent(rec.Metrics, "", "  "); mErr == nil {
+			_ = os.WriteFile(filepath.Join(artDir, "metrics.json"), append(mJSON, '\n'), 0o644)
+		}
+		rec.ArtifactSHA256 = hashPath(artDir)
+		rec.ReceiptSHA256 = computeCodeResultSHA256(rec)
+		return true, rec
+	}
+
+	// 3. 内置 #23 Z3 SMT-LIB2 (.smt2) 关键逻辑形式化证明引擎
+	if tech.TechniqueID == "formal_verification" && tech.ToolName == "arc-formal-z3" {
+		t0 := time.Now()
+		rep, err := runFormalCheck(FormalCheckOptions{
+			RepoRoot:    repoRoot,
+			Tool:        "z3",
+			ArtifactDir: artDir,
+			TimeoutSec:  timeoutSec,
+		})
+		rec.DurationMS = time.Since(t0).Milliseconds()
+		if err != nil {
+			rec.Verdict = string(VerdictBlocked)
+			rec.ExitCode = 1
+			rec.MissingPrerequisite = "z3 formal check error: " + err.Error()
+			rec.ReceiptSHA256 = computeCodeResultSHA256(rec)
+			return true, rec
+		}
+		rawJSON, _ := json.MarshalIndent(rep, "", "  ")
+		rec.RawOutput = truncateCodeOutput(string(rawJSON), 64<<10)
+		rec.Metrics = CodeMetricPayload{
+			ProofsVerified: rep.ProofsVerified,
+			ProofsFailed:   rep.ProofsFailed,
+		}
+		rec.Verdict = rep.Verdict
+		if Verdict(rep.Verdict) == VerdictFail {
+			rec.ExitCode = 1
+			rec.FailureReason = fmt.Sprintf("%d Z3 formal proof(s) failed", rep.ProofsFailed)
+		} else if Verdict(rep.Verdict) == VerdictBlocked {
+			rec.ExitCode = 1
+			var reasons []string
+			for _, item := range rep.Results {
+				if item.MissingPrerequisite != "" {
+					reasons = append(reasons, item.MissingPrerequisite)
+				}
+			}
+			rec.MissingPrerequisite = nonEmpty(strings.Join(reasons, "; "), "z3 CLI or .smt2 spec missing")
+		}
+		_ = os.WriteFile(filepath.Join(artDir, "formal-z3-report.json"), append(rawJSON, '\n'), 0o644)
 		_ = os.WriteFile(filepath.Join(artDir, "output.log"), append(rawJSON, '\n'), 0o644)
 		if mJSON, mErr := json.MarshalIndent(rec.Metrics, "", "  "); mErr == nil {
 			_ = os.WriteFile(filepath.Join(artDir, "metrics.json"), append(mJSON, '\n'), 0o644)

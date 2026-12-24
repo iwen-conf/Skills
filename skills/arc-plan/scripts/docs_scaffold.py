@@ -95,6 +95,7 @@ KIND_TO_DIR: dict[str, str] = {
     "closure": "01-系统设计",
     "quint": "01-系统设计",
     "tla": "01-系统设计",
+    "z3": "01-系统设计",
     "api": "02-API记录",
     "task": "03-执行任务",
     "perf": "04-性能优化",
@@ -483,6 +484,27 @@ def _build_formal_spec(kind: str, title: str, domain: str) -> str:
         "".join(p.capitalize() for p in re.split(r"[^A-Za-z0-9]+", domain) if p)
         or "Domain"
     )
+    if kind == "z3":
+        return textwrap.dedent(
+            f"""\
+            ; {title} — Z3 SMT-LIB2 refutation proof (verify via: arc verify formal check --tool z3)
+            ; 反证法约定：先声明公理与前置条件，再断言 (not 目标不变量)；z3 输出 unsat 即无反例得证，输出 sat 则给出反例模型。
+            (set-logic QF_LIA)
+            (declare-const total Int)
+            (declare-const debit Int)
+            (declare-const balance_after Int)
+
+            ; 业务前置条件与更新规则
+            (assert (>= total 0))
+            (assert (and (>= debit 0) (<= debit total)))
+            (assert (= balance_after (- total debit)))
+
+            ; 反证目标：断言违反守恒或余额为负的反例可达（期望结果 unsat）
+            (assert (not (and (>= balance_after 0) (= (+ balance_after debit) total))))
+            (check-sat)
+            (get-model)
+            """
+        )
     if kind == "quint":
         return textwrap.dedent(
             f"""\
@@ -781,7 +803,7 @@ MARKDOWN_TEMPLATES: dict[str, tuple[str, str]] = {
 def build_template(kind: str, title: str, domain: str, repo: Path) -> str:
     if kind == "closure":
         return _build_closure_yaml(title, domain)
-    if kind in ("quint", "tla"):
+    if kind in ("quint", "tla", "z3"):
         return _build_formal_spec(kind, title, domain)
     today = dt.date.today().isoformat()
     head = current_head_short(repo)
@@ -1117,7 +1139,7 @@ def cmd_init(args: argparse.Namespace) -> int:
     safe_title = sanitize_filename(args.title)
     domain_slug = sanitize_slug(
         args.domain or args.title,
-        allow_default=(args.kind not in ("closure", "quint", "tla")),
+        allow_default=(args.kind not in ("closure", "quint", "tla", "z3")),
     )
 
     if args.kind == "task" and args.layout == "tree":
@@ -1173,8 +1195,9 @@ def cmd_init(args: argparse.Namespace) -> int:
             target = cat_dir / f"{domain_slug}.closure.yaml"
             link_label = f"{domain_slug}.closure.yaml（{args.title}）"
             rel_cat = cat_dirname
-    elif args.kind in ("quint", "tla"):
-        ext = "qnt" if args.kind == "quint" else "tla"
+    elif args.kind in ("quint", "tla", "z3"):
+        ext_map = {"quint": "qnt", "tla": "tla", "z3": "smt2"}
+        ext = ext_map[args.kind]
         cat_dir = docs_root / cat_dirname
         target = cat_dir / f"{domain_slug}.{ext}"
         link_label = f"{domain_slug}.{ext}（{args.title}）"
@@ -1594,6 +1617,7 @@ def check_docs(
                                         ".closure.yml",
                                         ".qnt",
                                         ".tla",
+                                        ".smt2",
                                     ):
                                         if (
                                             f"{stem_prefix}{formal_ext}"
@@ -1718,7 +1742,7 @@ def main() -> int:
         "--title", required=True, help="Chinese or concise document title"
     )
     p_init.add_argument(
-        "--domain", default="", help="ASCII domain slug (used for closure/quint/tla)"
+        "--domain", default="", help="ASCII domain slug (used for closure/quint/tla/z3)"
     )
     p_init.add_argument(
         "--summary", default="", help="Optional one-line README index description"

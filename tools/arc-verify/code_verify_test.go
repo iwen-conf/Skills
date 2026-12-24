@@ -64,7 +64,7 @@ func TestCodeCatalogCoversAll34TechniquesAnd8CoverageMetrics(t *testing.T) {
 		}
 	}
 
-	if tierCounts[TierP0] != 7 || tierCounts[TierP1] != 11 || tierCounts[TierP2] != 11 || tierCounts[TierP3] != 5 {
+	if tierCounts[TierP0] != 7 || tierCounts[TierP1] != 12 || tierCounts[TierP2] != 10 || tierCounts[TierP3] != 5 {
 		t.Fatalf("unexpected priority distribution P0..P3: %+v", tierCounts)
 	}
 	for _, want := range []string{"mutation", "property", "fuzz"} {

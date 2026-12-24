@@ -620,7 +620,7 @@ func buildToolProbeCache(languages []string) *toolProbeCache {
 		cmdProbed:    map[string]bool{},
 		cmdDetail:    map[string]string{},
 	}
-	for _, bin := range []string{"go", "golangci-lint", "govulncheck", "gremlins", "python3", "pytest", "ruff", "pip-audit", "mutmut", "npm", "npx", "semgrep", "ctest", "clang++", "clang-tidy", "llvm-cov", "cbmc", "swift"} {
+	for _, bin := range []string{"go", "golangci-lint", "govulncheck", "gremlins", "python3", "pytest", "ruff", "pip-audit", "mutmut", "vp", "bun", "z3", "npm", "npx", "semgrep", "ctest", "clang++", "clang-tidy", "llvm-cov", "cbmc", "swift"} {
 		if p, err := exec.LookPath(bin); err == nil {
 			cache.binAvailable[bin] = true
 			cache.binVersion[bin] = p
@@ -891,6 +891,11 @@ func evaluateTechniqueForPlan(
 		if !item.HarnessReady && spec.ID == "property" && len(profile.DetectedHarnesses["proptest"]) > 0 {
 			item.HarnessReady = true
 		}
+		if !item.HarnessReady && spec.ID == "formal_verification" && (len(profile.DetectedHarnesses["z3_smt"]) > 0 ||
+			(lang == "go" && len(profile.DetectedHarnesses["go_formal"]) > 0) ||
+			(lang == "typescript" && len(profile.DetectedHarnesses["ts_formal"]) > 0)) {
+			item.HarnessReady = true
+		}
 	}
 
 	// 3. 按风险提级、P0基线、层级上限、三大易忽略提示与夹具缺失状态确定最终调度决策
@@ -979,13 +984,58 @@ func resolveDynamicToolCommand(
 			avail = true
 		}
 	}
-	// 2. 针对 Go 仓库在缺失 golangci-lint 时回退标准 go vet ./... 并适配多子模块 go.mod 布局
+	// 2. 针对 #23 形式化验证优先绑定原生 Z3 (.smt2)，无 .smt2 时兼容 Go/TS 有界证明测试
+	if techID == "formal_verification" && profile != nil {
+		hasZ3Spec := len(profile.DetectedHarnesses["z3_smt"]) > 0
+		z3Ready := cache == nil || cache.binAvailable["z3"]
+		switch lang {
+		case "go":
+			if hasZ3Spec {
+				cmd = "arc verify formal check --repo . --tool z3"
+				toolName = "arc-formal-z3"
+				avail = z3Ready
+			} else if len(profile.DetectedHarnesses["go_formal"]) > 0 {
+				cmd = "go test -race -run 'Formal|Proof' ./..."
+				toolName = "go bounded proof"
+				avail = cache == nil || cache.binAvailable["go"]
+			}
+		case "typescript":
+			if hasZ3Spec {
+				cmd = "arc verify formal check --repo . --tool z3"
+				toolName = "arc-formal-z3"
+				avail = z3Ready
+			} else if len(profile.DetectedHarnesses["ts_formal"]) > 0 {
+				cmd = "vp test run -t formal"
+				toolName = "vp test formal"
+				avail = cache == nil || cache.binAvailable["vp"]
+			}
+		case "python":
+			if hasZ3Spec && len(profile.DetectedHarnesses["py_crosshair"]) == 0 {
+				cmd = "arc verify formal check --repo . --tool z3"
+				toolName = "arc-formal-z3"
+				avail = z3Ready
+			}
+		case "rust":
+			if hasZ3Spec && len(profile.DetectedHarnesses["kani"]) == 0 {
+				cmd = "arc verify formal check --repo . --tool z3"
+				toolName = "arc-formal-z3"
+				avail = z3Ready
+			}
+		case "c_cpp":
+			if hasZ3Spec && len(profile.DetectedHarnesses["cbmc"]) == 0 {
+				cmd = "arc verify formal check --repo . --tool z3"
+				toolName = "arc-formal-z3"
+				avail = z3Ready
+			}
+		}
+	}
+	// 3. 针对 Go 仓库在缺失 golangci-lint 时回退标准 go vet ./... 并适配多子模块 go.mod 布局
 	if lang == "go" && techID == "static_analysis" && !avail && cache != nil && cache.binAvailable["go"] {
 		cmd = "go vet ./..."
 		toolName = "go vet (fallback)"
 		avail = true
 	}
-	if lang == "go" && profile != nil && len(profile.GoModuleDirs) > 0 {
+	if lang == "go" && profile != nil && len(profile.GoModuleDirs) > 0 && toolName != "arc-formal-z3" {
 		cmd = rewriteGoMultiModuleCommand(techID, cmd, profile.GoModuleDirs)
 	}
 	return cmd, toolName, avail
