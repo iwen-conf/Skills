@@ -7,13 +7,13 @@ import argparse
 import datetime as dt
 import json
 import os
-import py_compile
 import re
 import shutil
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable, TypedDict
+from typing import TypedDict
 
 
 class ExternalPin(TypedDict, total=False):
@@ -28,6 +28,8 @@ class HostSpec(TypedDict, total=False):
     optional: bool
     ignore: list[str]
     adapter: str
+    adapter_template: str
+    adapter_vars: dict[str, str]
     adapter_target: str
 
 
@@ -45,7 +47,13 @@ class HostProfiles(TypedDict, total=False):
 
 MANAGED_ADAPTER_START = "<!-- ARC:MANAGED:START -->"
 MANAGED_ADAPTER_END = "<!-- ARC:MANAGED:END -->"
+SKILL_MAX_BYTES = 5200
+SKILL_MAX_LINE_BYTES = 650
 
+ENV_SKILL_PREFIX = "${ARC_SKILLS_DIR:-$HOME/.agents/skills}/"
+ENV_SKILL_REF_RE = re.compile(
+    r"\$\{ARC_SKILLS_DIR:-\$HOME/\.agents/skills\}/([A-Za-z0-9_./-]+)"
+)
 LINK_RE = re.compile(
     r"(?:`|\[.*?\]\()(\.\.?/[A-Za-z0-9_./-]+|(?:scripts|references)/[A-Za-z0-9_./-]+|~/.agents/skills/[A-Za-z0-9_./-]+)(?:`|\))"
 )
@@ -61,6 +69,7 @@ SHARED_DOCS = (
     "merge-and-deploy.md",
     "handoff.md",
     "host-env.md",
+    "tech-stack.md",
     "ui-system.md",
     "web-frontend.md",
     "debugging.md",
@@ -79,6 +88,7 @@ MANAGED_SCRIPTS = (
     "scripts/install_arc.sh",
     "scripts/arc-wave.py",
     "skills/arc-code/scripts/gate.sh",
+    "skills/arc-code/scripts/gate_helper.py",
     "skills/arc-audit/scripts/acceptance_bundle.py",
     "skills/arc-audit/scripts/cost-and-risk-scan.py",
     "skills/arc-audit/scripts/security-scan.py",
@@ -91,14 +101,161 @@ MANAGED_SCRIPTS = (
 )
 
 
+def resolve_home() -> Path:
+    """Resolve user home honoring ARC_SKILLS_HOME override for sandboxed hosts."""
+    raw = os.environ.get("ARC_SKILLS_HOME", "").strip()
+    if raw:
+        return Path(raw).expanduser()
+    return Path.home()
+
+
+def expand_home_path(raw_path: str) -> Path:
+    """Expand leading '~' against resolve_home() instead of hardcoding Path.home()."""
+    if raw_path == "~":
+        return resolve_home()
+    if raw_path.startswith("~/"):
+        return resolve_home() / raw_path[2:]
+    return Path(raw_path).expanduser()
+
+
+def resolve_pool_dir(profiles: HostProfiles) -> Path:
+    """Resolve managed skills pool honoring ARC_SKILLS_DIR override."""
+    override = os.environ.get("ARC_SKILLS_DIR", "").strip()
+    if override:
+        return expand_home_path(override)
+    return expand_home_path(profiles["source_root"])
+
+
 def resolve_host_path(raw_path: str, host: str) -> Path:
-    """Resolve host config paths while honoring PI_CODING_AGENT_DIR for Pi."""
+    """Resolve host config paths while honoring PI_CODING_AGENT_DIR and ARC_SKILLS_HOME."""
     pi_dir = os.environ.get("PI_CODING_AGENT_DIR", "").strip()
     if host == "pi" and pi_dir and raw_path.startswith("~/.pi/agent"):
         suffix = raw_path[len("~/.pi/agent") :].lstrip("/")
-        base = Path(pi_dir).expanduser()
+        base = expand_home_path(pi_dir)
         return base / suffix if suffix else base
-    return Path(raw_path).expanduser()
+    return expand_home_path(raw_path)
+
+
+MAGPIE_AGENT_ALIASES: dict[str, tuple[str, ...]] = {
+    "claude": ("claude",),
+    "codex": ("codex",),
+    "grok": ("grok",),
+    "gemini": ("agy", "antigravity", "gemini"),
+    "cursor": ("cursor",),
+    "pi": ("pi",),
+    "dsh": ("dsh",),
+}
+
+
+def magpie_library_path() -> Path:
+    """Path to Magpie Library JSON; ARC_MAGPIE_LIBRARY overrides for sandboxed tests."""
+    raw = os.environ.get("ARC_MAGPIE_LIBRARY", "").strip()
+    if raw:
+        return Path(raw).expanduser()
+    return Path.home() / ".config/magpie/library.json"
+
+
+def load_magpie_library() -> dict[str, object] | None:
+    """Return Magpie library.json when skillRouter is on; otherwise None."""
+    path = magpie_library_path()
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, TypeError):
+        return None
+    if not isinstance(data, dict) or not data.get("skillRouter"):
+        return None
+    return data
+
+
+def magpie_library_skill_names(library: dict[str, object]) -> set[str]:
+    """Every skill Magpie Library currently hosts, regardless of agent ticks."""
+    names: set[str] = set()
+    skills = library.get("skills")
+    if not isinstance(skills, list):
+        return names
+    for skill in skills:
+        if isinstance(skill, dict):
+            name = skill.get("name")
+            if isinstance(name, str) and name:
+                names.add(name)
+    return names
+
+
+def magpie_ticked_skills(host: str, library: dict[str, object]) -> set[str]:
+    """Skill names Magpie Library ticks for a sync.sh host (Gemini maps to agy/antigravity)."""
+    aliases = MAGPIE_AGENT_ALIASES.get(host, (host,))
+    names: set[str] = set()
+    skills = library.get("skills")
+    if not isinstance(skills, list):
+        return names
+    for skill in skills:
+        if not isinstance(skill, dict):
+            continue
+        name = skill.get("name")
+        agents = skill.get("agents") or []
+        if isinstance(name, str) and isinstance(agents, list):
+            if any(agent in aliases for agent in agents):
+                names.add(name)
+    return names
+
+
+def host_uses_magpie_router(hroot: Path, library: dict[str, object] | None) -> bool:
+    """True when Magpie skillRouter is on and this host dir has magpie-skills."""
+    if library is None:
+        return False
+    return (hroot / "magpie-skills" / "SKILL.md").is_file()
+
+
+TEMPLATE_VAR_RE = re.compile(r"\{\{([a-zA-Z0-9_]+)\}\}")
+
+
+def render_host_adapter(root: Path, hspec: HostSpec) -> tuple[str | None, list[str]]:
+    """Render a declared host adapter from its shared base template and host vars."""
+    template_rel = hspec.get("adapter_template", "").strip()
+    if not template_rel:
+        return None, []
+    template_path = root / template_rel
+    if not template_path.is_file():
+        return None, [f"missing adapter template: {template_rel}"]
+    template_text = template_path.read_text(encoding="utf-8")
+    vars_map = hspec.get("adapter_vars", {})
+    missing: set[str] = set()
+
+    def _replace(match: re.Match[str]) -> str:
+        key = match.group(1)
+        if key not in vars_map:
+            missing.add(key)
+            return match.group(0)
+        return str(vars_map[key])
+
+    rendered = TEMPLATE_VAR_RE.sub(_replace, template_text).rstrip() + "\n"
+    if missing:
+        return None, [
+            f"adapter template {template_rel} missing vars: {sorted(missing)}"
+        ]
+    return rendered, []
+
+
+def render_declared_adapters(root: Path, profiles: HostProfiles) -> list[Path]:
+    """Compile templated hosts/*.md adapters in-place only when content changed."""
+    written: list[Path] = []
+    for host, hspec in sorted(profiles.get("hosts", {}).items()):
+        adapter_rel = hspec.get("adapter", "").strip()
+        if not adapter_rel or not hspec.get("adapter_template", "").strip():
+            continue
+        rendered, render_errors = render_host_adapter(root, hspec)
+        if render_errors:
+            raise ValueError(f"{host}: {'; '.join(render_errors)}")
+        assert rendered is not None
+        dst = root / adapter_rel
+        if dst.is_file() and dst.read_text(encoding="utf-8") == rendered:
+            continue
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_text(rendered, encoding="utf-8")
+        written.append(dst)
+    return written
 
 
 def format_managed_adapter_block(adapter_path: Path) -> str:
@@ -156,15 +313,25 @@ def build_inline_bundle(root: Path, src_dir: Path, name: str, managed: set[str])
     return "\n\n---\n\n".join(chunks) + "\n"
 
 
+def extract_skill_refs(text: str) -> set[str]:
+    refs = set(LINK_RE.findall(text))
+    for sub in ENV_SKILL_REF_RE.findall(text):
+        refs.add(f"{ENV_SKILL_PREFIX}{sub}")
+    return refs
+
+
 def check_ref(root: Path, pool: Path, base_dir: Path, ref: str) -> bool:
     if ref.startswith("~/.agents/skills/"):
         sub = ref[len("~/.agents/skills/") :]
+        return (root / "skills" / sub).exists() or (pool / sub).exists()
+    if ref.startswith(ENV_SKILL_PREFIX):
+        sub = ref[len(ENV_SKILL_PREFIX) :]
         return (root / "skills" / sub).exists() or (pool / sub).exists()
     return (base_dir / ref).exists()
 
 
 def discover_linked_roots(pool_dir: Path, excluded: set[Path]) -> list[Path]:
-    home = Path.home()
+    home = resolve_home()
     try:
         shared_target = (pool_dir / "_shared").resolve()
     except OSError:
@@ -242,7 +409,7 @@ def check_external_pins(profiles: HostProfiles, errors: list[str]) -> None:
         expected_sha = spec.get("sha", "").strip().lower()
         if not repo_str or not expected_sha:
             continue
-        repo_path = Path(repo_str).expanduser()
+        repo_path = expand_home_path(repo_str)
         if not (repo_path / ".git").exists():
             continue
         proc = subprocess.run(
@@ -264,7 +431,7 @@ def check_external_pins(profiles: HostProfiles, errors: list[str]) -> None:
 
 
 def check_all(root: Path, profiles: HostProfiles) -> int:
-    pool = Path(profiles["source_root"]).expanduser()
+    pool = resolve_pool_dir(profiles)
     global_skills = set(profiles["skills"])
     workspace_skills_map = profiles.get("workspace_skills", {})
     workspace_skill_names = set(workspace_skills_map.keys())
@@ -288,9 +455,15 @@ def check_all(root: Path, profiles: HostProfiles) -> int:
         text = sf.read_text(encoding="utf-8")
         lines = text.splitlines()
         fm_body = ""
+        end_fm: int | None = None
         if len(lines) > 80:
             errors.append(
                 f"{sf.relative_to(root)}: exceeds 80-line budget ({len(lines)} lines)"
+            )
+        byte_len = len(text.encode("utf-8"))
+        if byte_len > SKILL_MAX_BYTES:
+            errors.append(
+                f"{sf.relative_to(root)}: exceeds {SKILL_MAX_BYTES}-byte budget ({byte_len} bytes)"
             )
         if not (
             lines
@@ -315,6 +488,18 @@ def check_all(root: Path, profiles: HostProfiles) -> int:
             elif "<" in description or ">" in description:
                 errors.append(
                     f"{sf.relative_to(root)}: frontmatter description contains '<' or '>'"
+                )
+        for line_no, raw_line in enumerate(lines, 1):
+            if (
+                end_fm is not None
+                and line_no <= end_fm
+                and raw_line.lstrip().startswith("description:")
+            ):
+                continue
+            line_bytes = len(raw_line.encode("utf-8"))
+            if line_bytes > SKILL_MAX_LINE_BYTES:
+                errors.append(
+                    f"{sf.relative_to(root)}:{line_no}: line exceeds {SKILL_MAX_LINE_BYTES}-byte budget ({line_bytes} bytes)"
                 )
         name_m = re.search(r"^name:\s*([a-z0-9-]+)\s*$", fm_body, re.MULTILINE)
         if not name_m or name_m.group(1) != sf.parent.name:
@@ -341,7 +526,7 @@ def check_all(root: Path, profiles: HostProfiles) -> int:
                 errors.append(
                     f"{oai.relative_to(root)}: short_description length {got} must be 25..64"
                 )
-        for rel_ref in set(LINK_RE.findall(text)):
+        for rel_ref in extract_skill_refs(text):
             if not check_ref(root, pool, sf.parent, rel_ref):
                 errors.append(
                     f"{sf.relative_to(root)}: broken relative reference '{rel_ref}'"
@@ -351,10 +536,21 @@ def check_all(root: Path, profiles: HostProfiles) -> int:
         if not (root / "skills" / "_shared" / shared_doc).is_file():
             errors.append(f"missing shared spec: skills/_shared/{shared_doc}")
 
-    for _, hspec in sorted(profiles.get("hosts", {}).items()):
+    for host_name, hspec in sorted(profiles.get("hosts", {}).items()):
         adapter_rel = hspec.get("adapter", "").strip()
         if adapter_rel and not (root / adapter_rel).is_file():
             errors.append(f"missing declared host adapter: {adapter_rel}")
+        if adapter_rel and hspec.get("adapter_template", "").strip():
+            expected_adapter, render_errors = render_host_adapter(root, hspec)
+            for err in render_errors:
+                errors.append(f"{host_name}: {err}")
+            if expected_adapter is not None and (root / adapter_rel).is_file():
+                actual_adapter = (root / adapter_rel).read_text(encoding="utf-8")
+                if actual_adapter != expected_adapter:
+                    errors.append(
+                        f"{host_name}: {adapter_rel} out of sync with template "
+                        f"{hspec['adapter_template']} (run scripts/sync.sh)"
+                    )
 
     for aux_md in sorted(
         [*root.glob("skills/*/references/*.md"), *root.glob("skills/_shared/*.md")]
@@ -382,9 +578,9 @@ def check_all(root: Path, profiles: HostProfiles) -> int:
             continue
         if sp.suffix == ".py":
             try:
-                py_compile.compile(str(sp), doraise=True)
-            except py_compile.PyCompileError as exc:
-                errors.append(f"python syntax error in {sc}: {exc.msg}")
+                compile(sp.read_text(encoding="utf-8"), str(sp), "exec")
+            except SyntaxError as exc:
+                errors.append(f"python syntax error in {sc}: {exc}")
         elif sp.suffix == ".sh":
             res = subprocess.run(
                 ["bash", "-n", str(sp)],
@@ -399,12 +595,20 @@ def check_all(root: Path, profiles: HostProfiles) -> int:
 
     extra_checked = 0
     active_hosts = installed_hosts(profiles)
+    magpie_library = load_magpie_library()
     if not pool.is_dir():
         errors.append(f"managed skills pool is missing: {pool}")
     if pool.is_dir():
+        magpie_names = (
+            magpie_library_skill_names(magpie_library)
+            if magpie_library is not None
+            else set()
+        )
         for wname in sorted(non_global_skills):
             wentry = pool / wname
             if wentry.exists() or wentry.is_symlink():
+                if wname in magpie_names:
+                    continue
                 errors.append(
                     f"pool: non-global skill '{wname}' still mounted globally in {pool}"
                 )
@@ -418,6 +622,12 @@ def check_all(root: Path, profiles: HostProfiles) -> int:
             hroot = resolve_host_path(hspec["root"], host)
             ignore = set(hspec.get("ignore", []))
             mode = hspec.get("mode", "symlink")
+            magpie_router = host_uses_magpie_router(hroot, magpie_library)
+            magpie_ticks = (
+                magpie_ticked_skills(host, magpie_library)
+                if magpie_library is not None
+                else set()
+            )
 
             adapter_rel = hspec.get("adapter", "").strip()
             adapter_target_raw = hspec.get("adapter_target", "").strip()
@@ -436,6 +646,14 @@ def check_all(root: Path, profiles: HostProfiles) -> int:
                         )
 
             if mode == "shared_pool":
+                if magpie_router:
+                    configured_roots.add(hroot.resolve())
+                    for name in sorted(global_skills):
+                        if name not in magpie_ticks:
+                            errors.append(
+                                f"{host}: Magpie skill router is on, but library did not tick '{name}'"
+                            )
+                    continue
                 if hroot.is_dir():
                     configured_roots.add(hroot.resolve())
                     conflict_names = (
@@ -465,15 +683,25 @@ def check_all(root: Path, profiles: HostProfiles) -> int:
             configured_roots.add(hroot.resolve())
             if not (hroot / "_shared" / "contract.md").is_file():
                 errors.append(f"{host}: _shared/contract.md unreachable in {hroot}")
+            if not (hroot / "_shared" / "tech-stack.md").is_file():
+                errors.append(f"{host}: _shared/tech-stack.md unreachable in {hroot}")
             if not (hroot / "_shared" / "web-frontend.md").is_file():
                 errors.append(f"{host}: _shared/web-frontend.md unreachable in {hroot}")
             for wname in sorted(non_global_skills):
                 wentry = hroot / wname
                 if wentry.exists() or wentry.is_symlink():
+                    if magpie_router and wname in magpie_names:
+                        continue
                     errors.append(
                         f"{host}: non-global skill '{wname}' still mounted globally in {hroot}"
                     )
             for name in sorted(global_skills):
+                if magpie_router:
+                    if name not in magpie_ticks:
+                        errors.append(
+                            f"{host}: Magpie skill router is on, but library did not tick '{name}'"
+                        )
+                    continue
                 sdir = hroot / name
                 if not (sdir / "SKILL.md").is_file():
                     errors.append(f"{host}: missing installed skill '{name}'")
@@ -487,8 +715,8 @@ def check_all(root: Path, profiles: HostProfiles) -> int:
                         errors.append(
                             f"{host}/{name}: inline_bundle SKILL.md out of sync with repository (run scripts/sync.sh)"
                         )
-                for rel_ref in set(
-                    LINK_RE.findall((sdir / "SKILL.md").read_text(encoding="utf-8"))
+                for rel_ref in extract_skill_refs(
+                    (sdir / "SKILL.md").read_text(encoding="utf-8")
                 ):
                     if not check_ref(root, pool, sdir, rel_ref):
                         errors.append(
@@ -511,7 +739,7 @@ def check_all(root: Path, profiles: HostProfiles) -> int:
 
     for wname, ws_paths in sorted(workspace_skills_map.items()):
         for ws_str in ws_paths:
-            ws_root = Path(ws_str).expanduser()
+            ws_root = expand_home_path(ws_str)
             if not ws_root.is_dir():
                 continue
             for label, ws_sroot, mode in workspace_host_targets(ws_root, active_hosts):
@@ -534,8 +762,8 @@ def check_all(root: Path, profiles: HostProfiles) -> int:
                         errors.append(
                             f"workspace {ws_root} ({label})/{wname}: inline_bundle SKILL.md out of sync with repository (run scripts/sync.sh)"
                         )
-                for rel_ref in set(
-                    LINK_RE.findall((sdir / "SKILL.md").read_text(encoding="utf-8"))
+                for rel_ref in extract_skill_refs(
+                    (sdir / "SKILL.md").read_text(encoding="utf-8")
                 ):
                     if not check_ref(root, ws_sroot, sdir, rel_ref):
                         errors.append(
@@ -543,11 +771,11 @@ def check_all(root: Path, profiles: HostProfiles) -> int:
                         )
 
     if catalog_skills_map:
-        catalog_dir = Path(
+        catalog_dir = expand_home_path(
             profiles.get("catalog_root", "~/.agents/catalog")
-        ).expanduser()
+        )
         for cname, ctarget_str in sorted(catalog_skills_map.items()):
-            ctarget = Path(ctarget_str).expanduser()
+            ctarget = expand_home_path(ctarget_str)
             if (ctarget / "SKILL.md").is_file() and not (
                 catalog_dir / cname / "SKILL.md"
             ).is_file():
@@ -564,13 +792,15 @@ def check_all(root: Path, profiles: HostProfiles) -> int:
 
 
 def sync_all(root: Path, profiles: HostProfiles, prune_extra: bool) -> int:
-    pool = Path(profiles["source_root"]).expanduser()
-    bin_dir = Path.home() / ".local" / "bin"
+    render_declared_adapters(root, profiles)
+    pool = resolve_pool_dir(profiles)
+    home_dir = resolve_home()
+    bin_dir = home_dir / ".local" / "bin"
     pool.mkdir(parents=True, exist_ok=True)
     bin_dir.mkdir(parents=True, exist_ok=True)
 
     stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
-    backup_base = Path.home() / ".agents" / f"skills-backup-{stamp}-{os.getpid()}"
+    backup_base = home_dir / ".agents" / f"skills-backup-{stamp}-{os.getpid()}"
     backup_root = backup_base
     backup_index = 1
     while True:
@@ -645,7 +875,7 @@ def sync_all(root: Path, profiles: HostProfiles, prune_extra: bool) -> int:
 
     # 1. Link declared external targets if present on disk
     for ext_name, ext_path_str in profiles.get("external_targets", {}).items():
-        ext_path = Path(ext_path_str).expanduser()
+        ext_path = expand_home_path(ext_path_str)
         if (
             ext_name in allowed_ext
             and (ext_path / "SKILL.md").is_file()
@@ -755,7 +985,7 @@ def sync_all(root: Path, profiles: HostProfiles, prune_extra: bool) -> int:
     for wname, ws_paths in sorted(workspace_skills_map.items()):
         src_dir = root / "skills" / wname
         for ws_str in ws_paths:
-            ws_root = Path(ws_str).expanduser()
+            ws_root = expand_home_path(ws_str)
             if not ws_root.is_dir():
                 continue
             workspace_mounts.append(f"{wname}->{ws_root}")
@@ -779,12 +1009,12 @@ def sync_all(root: Path, profiles: HostProfiles, prune_extra: bool) -> int:
     # 4c. Link on-demand catalog skills (not globally auto-discovered; opt-in per project via .agents/skills.json)
     catalog_linked: list[str] = []
     if catalog_skills_map:
-        catalog_dir = Path(
+        catalog_dir = expand_home_path(
             profiles.get("catalog_root", "~/.agents/catalog")
-        ).expanduser()
+        )
         catalog_dir.mkdir(parents=True, exist_ok=True)
         for cname, ctarget_str in sorted(catalog_skills_map.items()):
-            ctarget = Path(ctarget_str).expanduser()
+            ctarget = expand_home_path(ctarget_str)
             if (ctarget / "SKILL.md").is_file():
                 force_symlink(ctarget, catalog_dir / cname)
                 catalog_linked.append(cname)

@@ -14,9 +14,10 @@ Skills/
 │   │   ├── contract.md       # Lean hot-path contract (merge/transfer details in merge-and-deploy.md)
 │   │   ├── merge-and-deploy.md # Branch merge reconciliation, wcp/rsync transfer & multi-channel release rules
 │   │   ├── handoff.md        # .arc/arc.db CAS state machine & arc-wave rules
-│   │   ├── host-env.md       # Machine environment reference (Kiri, .60 Rust, vp+bun, remote PG, cua-driver, Lark whiteboard)
+│   │   ├── host-env.md       # Machine environment reference (Kiri, .60 Rust, vp+bun, remote PG, ego-browser, Lark whiteboard)
+│   │   ├── tech-stack.md     # 2026.12 cross-platform tech stack master matrix & supply-chain security floors
 │   │   ├── ui-system.md      # Linear x Apple Notes UI standard & anti-slop matrix
-│   │   ├── web-frontend.md   # 2026 Web frontend baseline (Vite/Astro, React 19, TanStack, shadcn/ui, Orval)
+│   │   ├── web-frontend.md   # 2026.12 Web baseline (vp+bun, TS 6.0, React 19.3, Astro 7.5, TanStack, shadcn Base UI, Orval >=8.53)
 │   │   ├── debugging.md      # Root-cause debugging ladder, bisect, blast sweep & diff audit traps
 │   │   ├── api-contract.md   # HTTP, JSON, idempotency & upload rules
 │   │   ├── go-conventions.md # Lean Go rules: Explicit Architecture, zero any, comments & SQL CAS (templates in go-examples.md)

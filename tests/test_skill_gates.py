@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any, cast
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 GATE_SH = REPO_ROOT / "skills" / "arc-code" / "scripts" / "gate.sh"
@@ -978,3 +979,281 @@ def test_arc_prime_mental_model_and_pi_shared_pool_sync(tmp_path: Path) -> None:
         check=False,
     )
     assert chk_res.returncode == 0, chk_res.stdout + chk_res.stderr
+
+
+def test_sync_engine_honors_arc_skills_home_and_dir_overrides(tmp_path: Path) -> None:
+    real_home = tmp_path / "real-home"
+    override_home = tmp_path / "override-home"
+    override_pool = tmp_path / "custom-pool"
+    fake_bin = tmp_path / "bin"
+    for d in (real_home, override_home, fake_bin):
+        d.mkdir(parents=True)
+    # Plant a stale non-global lazycat in real_home that must NOT be read when ARC_SKILLS_HOME overrides it.
+    (real_home / ".agents" / "skills" / "lazycat").mkdir(parents=True)
+    codex_bin = fake_bin / "codex"
+    codex_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    codex_bin.chmod(0o755)
+
+    profiles_data = json.loads(
+        (REPO_ROOT / "hosts" / "host_profiles.json").read_text(encoding="utf-8")
+    )
+    profiles_data["workspace_skills"] = {"lazycat": [str(tmp_path / "ws-lazycat")]}
+    (tmp_path / "ws-lazycat").mkdir()
+    profiles_data["catalog_skills"] = {}
+    profiles_data["external_targets"] = {}
+    profiles_data["external_pins"] = {}
+    profiles_path = tmp_path / "profiles.json"
+    profiles_path.write_text(json.dumps(profiles_data), encoding="utf-8")
+
+    env = {
+        **os.environ,
+        "HOME": str(real_home),
+        "ARC_SKILLS_HOME": str(override_home),
+        "ARC_SKILLS_DIR": str(override_pool),
+        "PATH": f"{fake_bin}{os.pathsep}/usr/bin{os.pathsep}/bin",
+    }
+    sync_script = REPO_ROOT / "scripts" / "sync_engine.py"
+    sync_res = subprocess.run(
+        [
+            sys.executable,
+            str(sync_script),
+            "--root",
+            str(REPO_ROOT),
+            "--profiles",
+            str(profiles_path),
+        ],
+        cwd=str(REPO_ROOT),
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert sync_res.returncode == 0, sync_res.stdout + sync_res.stderr
+    assert (override_pool / "arc-plan" / "SKILL.md").is_file()
+    assert (override_home / ".codex" / "skills" / "arc-plan" / "SKILL.md").is_file()
+    assert not (real_home / ".codex").exists()
+
+    chk_res = subprocess.run(
+        [
+            sys.executable,
+            str(sync_script),
+            "--root",
+            str(REPO_ROOT),
+            "--profiles",
+            str(profiles_path),
+            "--check",
+        ],
+        cwd=str(REPO_ROOT),
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert chk_res.returncode == 0, chk_res.stdout + chk_res.stderr
+
+
+def test_sync_engine_enforces_skill_byte_line_budgets_and_adapter_templates(
+    tmp_path: Path,
+) -> None:
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "sync_engine_gate_test", REPO_ROOT / "scripts" / "sync_engine.py"
+    )
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    fake_root = tmp_path / "repo"
+    shutil.copytree(REPO_ROOT / "skills", fake_root / "skills")
+    shutil.copytree(REPO_ROOT / "hosts", fake_root / "hosts")
+    (fake_root / "AGENTS.md").write_text("# agents\n", encoding="utf-8")
+
+    pool = tmp_path / "pool"
+    pool.mkdir()
+    profiles = json.loads(
+        (fake_root / "hosts" / "host_profiles.json").read_text(encoding="utf-8")
+    )
+    profiles["source_root"] = str(pool)
+    profiles["workspace_skills"] = {"lazycat": []}
+    profiles["catalog_skills"] = {}
+    profiles["external_targets"] = {}
+    profiles["external_pins"] = {}
+
+    engine = cast(Any, module)
+    orig_scripts = engine.MANAGED_SCRIPTS
+    orig_installed = engine.installed_hosts
+    try:
+        engine.MANAGED_SCRIPTS = ()
+        engine.installed_hosts = lambda _p: []
+        assert engine.check_all(fake_root, profiles) == 0
+
+        # 1. Single body line > 650 bytes must fail check_all.
+        skill_md = fake_root / "skills" / "arc-plan" / "SKILL.md"
+        original_skill = skill_md.read_text(encoding="utf-8")
+        skill_md.write_text(
+            original_skill + "\n" + ("a" * 660) + "\n", encoding="utf-8"
+        )
+        assert engine.check_all(fake_root, profiles) == 1
+
+        # 2. Total file size > 5200 bytes (even with short lines) must fail check_all.
+        filler = "\n".join("b" * 100 for _ in range(55))
+        skill_md.write_text(original_skill + "\n" + filler + "\n", encoding="utf-8")
+        assert engine.check_all(fake_root, profiles) == 1
+        skill_md.write_text(original_skill, encoding="utf-8")
+
+        # 3. Adapter drift from template must fail check_all and be fixed by render_declared_adapters.
+        claude_md = fake_root / "hosts" / "CLAUDE.md"
+        claude_md.write_text("# drifted\n", encoding="utf-8")
+        assert engine.check_all(fake_root, profiles) == 1
+        engine.render_declared_adapters(fake_root, profiles)
+        assert engine.check_all(fake_root, profiles) == 0
+    finally:
+        engine.MANAGED_SCRIPTS = orig_scripts
+        engine.installed_hosts = orig_installed
+
+
+def test_magpie_router_ticks_count_as_installed(tmp_path: Path) -> None:
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "sync_engine_magpie_test", REPO_ROOT / "scripts" / "sync_engine.py"
+    )
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    engine = cast(Any, module)
+
+    library = {
+        "skillRouter": True,
+        "skills": [
+            {"name": "arc-plan", "agents": ["agy", "claude"]},
+            {"name": "arc-code", "agents": ["claude"]},
+        ],
+    }
+    assert engine.magpie_ticked_skills("gemini", library) == {"arc-plan"}
+    assert engine.magpie_ticked_skills("claude", library) == {"arc-plan", "arc-code"}
+    assert engine.magpie_ticked_skills("grok", library) == set()
+
+    magpie_json = tmp_path / "library.json"
+    magpie_json.write_text(json.dumps(library), encoding="utf-8")
+    fake_host = tmp_path / "claude-skills"
+    (fake_host / "magpie-skills").mkdir(parents=True)
+    (fake_host / "magpie-skills" / "SKILL.md").write_text("# magpie-skills\n")
+    env_library = os.environ.get("ARC_MAGPIE_LIBRARY")
+    os.environ["ARC_MAGPIE_LIBRARY"] = str(magpie_json)
+    try:
+        loaded = engine.load_magpie_library()
+        assert loaded is not None
+        assert engine.host_uses_magpie_router(fake_host, loaded) is True
+    finally:
+        if env_library is None:
+            os.environ.pop("ARC_MAGPIE_LIBRARY", None)
+        else:
+            os.environ["ARC_MAGPIE_LIBRARY"] = env_library
+
+
+def test_gate_helper_is_standalone_and_sync_check_leaves_no_pycache() -> None:
+    gate_text = GATE_SH.read_text(encoding="utf-8")
+    assert "PY_HELPER" not in gate_text
+    assert "gate_helper.py" in gate_text
+    assert "PYTHONDONTWRITEBYTECODE=1" in gate_text
+    helper_path = REPO_ROOT / "skills" / "arc-code" / "scripts" / "gate_helper.py"
+    assert helper_path.is_file() and os.access(helper_path, os.X_OK)
+    assert not list((REPO_ROOT / "skills").rglob("__pycache__"))
+
+
+def test_tech_stack_docs_and_web_manifest_security_floors(tmp_path: Path) -> None:
+    tech_stack = (REPO_ROOT / "skills" / "_shared" / "tech-stack.md").read_text(
+        encoding="utf-8"
+    )
+    web_frontend = (REPO_ROOT / "skills" / "_shared" / "web-frontend.md").read_text(
+        encoding="utf-8"
+    )
+    for doc_text in (tech_stack, web_frontend):
+        for token in (
+            "TypeScript 6.0",
+            "8.53.0",
+            "7.4.14",
+            "Base UI",
+            "ego-browser",
+            "minimumReleaseAge = 259200",
+            "ignoreScripts = true",
+        ):
+            assert token in doc_text, f"missing {token!r} in shared tech-stack spec"
+    assert "vp dlx skills add shadcn/ui" in web_frontend
+    assert "vp dlx motion-ai" in web_frontend
+
+    init_git_repo(tmp_path)
+    (tmp_path / "package.json").write_text(
+        '{\n  "name": "demo-web",\n  "private": true\n}\n',
+        encoding="utf-8",
+    )
+    assert run_cmd(tmp_path, "git", "add", ".").returncode == 0
+    assert run_cmd(tmp_path, "git", "commit", "-m", "init").returncode == 0
+    assert (
+        run_cmd(
+            tmp_path,
+            "bash",
+            str(GATE_SH),
+            "start",
+            "--task",
+            "web-deps",
+            "--require-check",
+            "web-ui-a11y",
+        ).returncode
+        == 0
+    )
+
+    # 1. Vulnerable Orval (<8.53.0), Astro (<7.4.14), banned antd, and banned eslint/prettier must fail.
+    (tmp_path / "package.json").write_text(
+        "{\n"
+        '  "name": "demo-web",\n'
+        '  "private": true,\n'
+        '  "dependencies": {\n'
+        '    "antd": "^5.22.0",\n'
+        '    "astro": "^7.4.12"\n'
+        "  },\n"
+        '  "devDependencies": {\n'
+        '    "orval": "^8.52.1",\n'
+        '    "eslint": "^9.18.0",\n'
+        '    "prettier": "^3.4.0",\n'
+        '    "zod": "4.1.0-beta.1"\n'
+        "  }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    bad = run_cmd(tmp_path, "bash", str(GATE_SH), "check", "--task", "web-deps")
+    assert bad.returncode == 1
+    assert "web-ui-a11y: FAIL" in bad.stdout
+    for expected in (
+        "below 8.53.0 RCE security floor",
+        "below 7.4.14 security floor",
+        "forbidden UI library 'antd'",
+        "forbidden 'eslint' dependency",
+        "forbidden 'prettier' dependency",
+        "forbidden pre-release version",
+    ):
+        assert expected in bad.stdout, f"missing {expected!r} in:\n{bad.stdout}"
+
+    # 2. Compliant 2026.12 Vite+ stack passes web-ui-a11y cleanly.
+    (tmp_path / "package.json").write_text(
+        "{\n"
+        '  "name": "demo-web",\n'
+        '  "private": true,\n'
+        '  "dependencies": {\n'
+        '    "react": "^19.3.0",\n'
+        '    "astro": "^7.5.2",\n'
+        '    "zod": "^4.0.0"\n'
+        "  },\n"
+        '  "devDependencies": {\n'
+        '    "vite-plus": "^1.12.0",\n'
+        '    "typescript": "~6.0.3",\n'
+        '    "orval": "^8.53.0"\n'
+        "  }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    ok = run_cmd(tmp_path, "bash", str(GATE_SH), "check", "--task", "web-deps")
+    assert ok.returncode == 0, ok.stdout + ok.stderr
+    assert "web-ui-a11y: PASS" in ok.stdout

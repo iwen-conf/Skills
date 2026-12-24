@@ -32,7 +32,7 @@
   "external_pins": {
     "software-copyright-materials": {
       "repo": "~/.agents/repos/SoftwareCopyright-Skill",
-      "sha": "1159f6d28078",
+      "sha": "ae8575086fc5",
       "license": "AGPL-3.0-only (internal CLI skill use only; do not bundle into proprietary redistributables)"
     }
   },
@@ -41,25 +41,61 @@
       "root": "~/.claude/skills",
       "mode": "symlink",
       "ignore": ["synced"],
-      "adapter": "hosts/CLAUDE.md"
+      "adapter": "hosts/CLAUDE.md",
+      "adapter_template": "hosts/_planner_base.md",
+      "adapter_vars": {
+        "host_title": "Claude Code Host Adapter",
+        "contract_path": "skills/_shared/contract.md",
+        "cli_prefix": "",
+        "bin_prefix": "",
+        "gate_path": "~/.claude/skills/arc-code/scripts/gate.sh",
+        "host_notes": "Run arc idx via Bash — never use built-in Grep/Glob as primary."
+      }
     },
     "codex": {
       "root": "~/.codex/skills",
       "mode": "symlink",
       "ignore": [],
-      "adapter": "hosts/CODEX.md"
+      "adapter": "hosts/CODEX.md",
+      "adapter_template": "hosts/_planner_base.md",
+      "adapter_vars": {
+        "host_title": "Codex Host Adapter",
+        "contract_path": "skills/_shared/contract.md",
+        "cli_prefix": "",
+        "bin_prefix": "",
+        "gate_path": "~/.codex/skills/arc-code/scripts/gate.sh",
+        "host_notes": "Prefer deterministic CLI proof (arc prime, arc idx, arc-wave, gate.sh check, arc verify)."
+      }
     },
     "grok": {
       "root": "~/.grok/skills",
       "mode": "inline_bundle",
       "ignore": [],
-      "adapter": "hosts/GROK.md"
+      "adapter": "hosts/GROK.md",
+      "adapter_template": "hosts/_executor_base.md",
+      "adapter_vars": {
+        "host_title": "Grok Build Host Adapter (Zero-Jump Leaf Executor Checklist)",
+        "contract_path": "contract.md",
+        "cli_prefix": "",
+        "bin_prefix": "",
+        "gate_path": "~/.grok/skills/arc-code/scripts/gate.sh",
+        "host_notes": "Never revive uninstalled hosts."
+      }
     },
     "gemini": {
       "root": "~/.gemini/config/skills",
       "mode": "symlink",
       "ignore": [],
-      "adapter": "hosts/GEMINI.md"
+      "adapter": "hosts/GEMINI.md",
+      "adapter_template": "hosts/_planner_base.md",
+      "adapter_vars": {
+        "host_title": "Gemini CLI / Antigravity Host Adapter",
+        "contract_path": "skills/_shared/contract.md",
+        "cli_prefix": "",
+        "bin_prefix": "",
+        "gate_path": "~/.gemini/config/skills/arc-code/scripts/gate.sh",
+        "host_notes": "Keep UI state backend-bound and report unverified items honestly as FAIL/BLOCKED/NOT_RUN."
+      }
     },
     "cursor": {
       "root": "~/.cursor/skills",
@@ -73,6 +109,15 @@
       "optional": true,
       "ignore": [],
       "adapter": "hosts/PI.md",
+      "adapter_template": "hosts/_planner_base.md",
+      "adapter_vars": {
+        "host_title": "Pi Coding Agent Host Adapter",
+        "contract_path": "~/.agents/skills/_shared/contract.md",
+        "cli_prefix": "ARC_AGENT=pi ~/.local/bin/",
+        "bin_prefix": "~/.local/bin/",
+        "gate_path": "~/.agents/skills/arc-code/scripts/gate.sh",
+        "host_notes": "Run arc idx skeleton before calling read, read exact line slices once, and do not preload Stage-B docs-standard.md / task-granularity.md before Stage B is confirmed."
+      },
       "adapter_target": "~/.pi/agent/AGENTS.md"
     },
     "dsh": {

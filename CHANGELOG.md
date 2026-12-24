@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-24 — Slim skill fronts, 2026.12 stack matrix, host adapter templates, standalone gate helper
+
+- **Skill versions**: `arc-plan` 5.8.0, `arc-code` 4.14.0, `arc-verify` 9.8.0, `arc-audit` 5.8.0, `check` 2.9.0. Startup `SKILL.md` / `contract.md` trimmed; Stage B and leaf-card playbooks moved to `skills/arc-plan/references/stage-b-execution.md` and `skills/arc-code/references/leaf-executor.md`.
+- **2026.12 tech stack (`skills/_shared/tech-stack.md`, `web-frontend.md`)**: Locked greenfield matrix (TypeScript 6.0, React 19.3, Vite+ / bun, Astro `>= 7.4.14`, Orval `>= 8.53.0`, shadcn Base UI, ego lite). `gate.sh` `web-ui-a11y` now fails banned `antd`/`eslint`/`prettier`, pre-release versions, and those security floors. Frontend installs use `vp dlx skills add shadcn/ui` and `vp dlx motion-ai`; `bunfig.toml` requires `minimumReleaseAge = 259200` and `ignoreScripts = true`.
+- **Host adapters (`hosts/_planner_base.md`, `hosts/_executor_base.md`, `scripts/sync_engine.py`)**: Claude / Codex / Gemini / Pi / Grok host docs are generated from templates + `hosts/host_profiles.json`. Sync honors `ARC_SKILLS_HOME` / `ARC_SKILLS_DIR`, enforces SKILL.md byte/line budgets (`5200` / `650`), and sets `PYTHONDONTWRITEBYTECODE=1`.
+- **`gate.sh`**: Python engine extracted to standalone `skills/arc-code/scripts/gate_helper.py`; bash wrapper stays bash-3.2 compatible.
+- **Magpie Library hosting (`scripts/sync_engine.py`)**: `scripts/sync.sh --check` treats Magpie `skillRouter` + `magpie-skills` as the installed mount when Library ticks the skill (Gemini maps to `agy` / `antigravity`). Catalog pin `software-copyright-materials` follows live `ae8575086fc5`.
+
 ## 2026-12-14 — Default AI browser is ego lite (`ego-browser`)
 
 - Host routing (`skills/_shared/host-env.md`, `ui-system.md`, `arc-code` 4.13.1, `arc-audit` 5.7.1): Web browsing, screenshots, logged-in sites, and live Web UI acceptance use **ego lite** (`ego-browser` skill / `ego-browser` CLI). `agent-browser` stays for Electron/CDP attach. `hosts/host_profiles.json` now treats `ego-browser` as an allowed external skill (`~/.local/share/ego/ego-skills`).

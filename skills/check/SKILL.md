@@ -1,7 +1,7 @@
 ---
 name: check
 metadata:
-  version: 2.8.0
+  version: 2.9.0
 description: "Gate-verified Git commit/push (3-table business ledger via push_summary.py), PR, release, and CNB (.cnb.yml / TAPD) delivery. Triggers: commit, push, PR, release, 提交, 推送, 开PR, 发版, 合并分支, CNB."
 ---
 
@@ -9,12 +9,26 @@ description: "Gate-verified Git commit/push (3-table business ledger via push_su
 
 Carry verified changes to the requested Git or CNB delivery state without touching unowned files.
 
-Read `../_shared/contract.md` §0 first and honor the **latest authorized delivery stage** (`edit_only < commit < push < pr_open < pr_merge < deploy`). Implementation/design approval alone does not add commit/push/release/deploy, and `开PR (pr_open)` never authorizes `合PR (pr_merge)`; reuse existing explicit authorization without asking again. For merges/cleanup, map both sides' still-valid capabilities and regressions to the final branch before deleting worktrees/branches. Explain technical choices by business effects; a selected strategy or backup does not prove behavior equivalence. Before authorized remote deploy/upload, inspect target deploy/healthcheck/auto-rollback scripts and verify CLI flags (`--version`).
+Read `../_shared/contract.md` §0 first and honor the **latest authorized delivery stage** (`edit_only < commit < push < pr_open < pr_merge < deploy`). Implementation/design approval alone does not add commit/push/release/deploy, and `pr_open` never authorizes `pr_merge`. Before authorized remote deploy/upload, inspect target deploy/healthcheck/rollback scripts and verify CLI flags.
 
 ## Protocol
 
-1. **Worktree Safety, Zero-Residue Guard, Secret Exclusion & Multi-Agent `HEAD` Guard**: Start with `git status --short --branch -uall` and `arc-wave worktree check --repo .` (`git worktree list`) — verify **zero** stray/dirty linked worktrees and **zero** unmerged or lingering `arc/*` branches (every worktree must be merged & landed into the target branch via `arc-wave worktree merge` + `arc-wave worktree land` before commit/push; `push_summary.py --require-stage` and `gate.sh` hard-block delivery on any residue). Confirm `gate.sh check` / `arc-verify` PASS evidence matches `HEAD`, and verify `.arc/arc.db*`, `.arc/*.local.json` (`test-credentials.local.json`, `sessions.local.json`), and `.arc/verify/` stay git-excluded with zero plaintext test credentials in staged diffs. Treat dirty/untracked files as user work — ban unapproved `git switch`, `git checkout`, `git reset --hard`, `git clean`, `git stash -u/-a`, `gh pr checkout`, or moving untracked WIP into `/tmp` (use a detached temp worktree if a clean checkout is needed). Record `git rev-parse HEAD` before staging and re-verify `git status` + `HEAD` before commit and before push; stop on unexpected drift.
-2. **Identity, At-Most-Once & Layered Delivery Proof**: Stage only task-owned paths and forbid AI `Co-Authored-By:` attribution. Before first remote write, verify `git remote -v`, branch, and authenticated identity (stop on mismatch). Treat network/API timeouts on at-most-once ops (publish/tag/release) as `UNKNOWN` — re-read state instead of blind re-publishing. Never collapse source, CI, package, release asset, auto-deployed channel, and public-thread state into one "done" claim; close multi-step deliveries with a numbered completion ledger (`done / not applicable / remaining`).
-3. **Delivery Ceiling Guard & Business-Semantic 3-Table Ledger (`交付上限门禁 + 推送 / PR / 发版业务语义三分表`)**: Before executing `commit`, `git push`, `pr_open`, `pr_merge`, or `deploy` — and in PR descriptions (`开PR`), release notes, and push summaries — run `python3 ~/.agents/skills/check/scripts/push_summary.py --repo . --task <slug> --require-stage <commit|push|pr_open|pr_merge|deploy>` to mechanically verify the task's frozen `delivery_ceiling` (abort immediately on `BLOCKED`) and gather complete Git diff evidence so nothing is missed, then synthesize rows in **plain human Chinese** (colleague-level language, zero AI/bureaucratic jargon — say clearly what changed, what stays untouched, and who/what is affected) by **business capability and behavioral side effects** while attaching exact touched paths in a `涉及文件` column (never split mechanically 1-row-per-file or dump `+N/-M` line counts/function names) into **three separate Markdown tables**: (1) **新增功能（Added）** (`| 新增业务功能 | 解决什么问题 / 业务效果 | 涉及文件 | 验证结论 |`), (2) **删除与收敛（Deleted — 重点说明副作用）** (`| 移除的功能 / 旧行为 | 副作用与影响面（谁受影响 / 兼容性 / 行为变化） | 涉及文件 | 替代与验证 |`), and (3) **修改调整（Modified）** (`| 修改的业务功能 | 原有行为 -> 现在行为（业务差异与影响） | 涉及文件 | 验证结论 |`). After an authorized push, read back remote ref state (`<remote>/<branch>: <old_sha>..<new_sha>`).
-4. **CNB Platform Work**: Whenever the repo or request uses CNB (`CNB_*` env, `.cnb.yml`, PR `!iid`, TAPD), load `../_shared/cnb.md` and `references/cnb-pipelines.md` for safe CLI calls, full `.cnb.yml` pipeline triggers/stages, TAPD errcodes, and right-side inline PR review JSON payloads.
-5. **Release Worthiness Mode (`值不值得发版`)**: Classify commits since the last published tag by **user-visible business impact** alongside commit counts (`N feat / N fix / N chore`), state a `release` or `skip` verdict, recommended semver bump, top business risk / deletion side effects, and `涉及文件`. Read back live remote/artifact state after every authorized action.
+1. **Worktree Zero-Residue, Secret Exclusion & `HEAD` Guard**:
+   - Start with `git status --short --branch -uall` and `arc-wave worktree check --repo .`: verify **zero** stray/dirty linked worktrees and **zero** unmerged/lingering `arc/*` branches (`worktree merge` + `worktree land` first; `push_summary.py` and `gate.sh` hard-block on residue).
+   - Confirm `gate.sh check` / `arc-verify` PASS receipts match `HEAD`, and ensure `.arc/arc.db*`, `.arc/*.local.json`, and `.arc/verify/` stay git-excluded with zero plaintext secrets in staged diffs.
+   - Protect user WIP: ban unapproved `git switch`, `checkout`, `reset --hard`, `clean`, `stash -u/-a`, `gh pr checkout`, or moving untracked files to `/tmp`. Re-verify `git status` + `HEAD` before staging, commit, and push.
+2. **Identity, At-Most-Once & Layered Delivery Proof**:
+   - Stage only task-owned paths; forbid AI `Co-Authored-By:`. Verify `git remote -v`, branch, and authenticated identity before first remote write.
+   - Treat timeouts on at-most-once ops (publish/tag/release) as `UNKNOWN` and re-read remote state before retrying. Close multi-step deliveries with a numbered ledger (`done / not applicable / remaining`).
+3. **Delivery Ceiling Guard & Business-Semantic 3-Table Ledger**:
+   - Before `commit`, `push`, `pr_open`, `pr_merge`, or `deploy` (and in PRs/release notes), run:
+     `python3 "${ARC_SKILLS_DIR:-$HOME/.agents/skills}/check/scripts/push_summary.py" --repo . --task <slug> --require-stage <commit|push|pr_open|pr_merge|deploy>`
+   - Abort immediately on `BLOCKED`. Synthesize complete Git diff evidence in **plain human Chinese** (colleague-level prose, zero AI jargon) by business capability + exact `涉及文件` into **three separate Markdown tables**:
+     - **新增功能（Added）**: `| 新增业务功能 | 解决什么问题 / 业务效果 | 涉及文件 | 验证结论 |`
+     - **删除与收敛（Deleted — 副作用）**: `| 移除的功能 / 旧行为 | 副作用与影响面 | 涉及文件 | 替代与验证 |`
+     - **修改调整（Modified）**: `| 修改的业务功能 | 原有行为 -> 现在行为 | 涉及文件 | 验证结论 |`
+   - After authorized push, read back remote ref (`<remote>/<branch>: <old_sha>..<new_sha>`).
+4. **CNB Platform Work**:
+   - Whenever the repo or request uses CNB (`CNB_*`, `.cnb.yml`, PR `!iid`, TAPD), load `../_shared/cnb.md` and `references/cnb-pipelines.md`.
+5. **Release Worthiness Mode (`值不值得发版`)**:
+   - Classify commits since the last tag by user-visible impact + counts (`N feat / N fix / N chore`), state `release` or `skip`, semver bump, top deletion/behavior risks, and `涉及文件`.

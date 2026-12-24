@@ -2,6 +2,7 @@
 # Zero-venv installer & verifier for the 6-skill architecture across Claude Code, Codex, Grok Build, Gemini CLI, Pi, and Cursor.
 # Delegates all sync, Grok inline bundling, Pi shared-pool dedupe + AGENTS.md managed block sync, and validation to scripts/sync_engine.py.
 set -euo pipefail
+export PYTHONDONTWRITEBYTECODE=1
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 PROFILES="$ROOT/hosts/host_profiles.json"
@@ -37,6 +38,7 @@ chmod +x \
   "$ROOT/scripts/install_arc.sh" \
   "$ROOT/scripts/arc-wave.py" \
   "$ROOT/skills/arc-code/scripts/gate.sh" \
+  "$ROOT/skills/arc-code/scripts/gate_helper.py" \
   "$ROOT/skills/arc-audit/scripts/acceptance_bundle.py" \
   "$ROOT/skills/arc-audit/scripts/cost-and-risk-scan.py" \
   "$ROOT/skills/arc-audit/scripts/security-scan.py" \
