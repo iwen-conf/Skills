@@ -1138,6 +1138,116 @@ def resolve_spawn_base_branch(
     return args.base if rc_br == 0 else ""
 
 
+def _copy_secret_file_0600(src: Path, dst: Path) -> bool:
+    if not src.is_file():
+        return False
+    raw = src.read_bytes()
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.with_name(f"{dst.name}.tmp.{os.getpid()}")
+    with contextlib.suppress(FileNotFoundError):
+        tmp.unlink()
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        os.write(fd, raw)
+        os.fsync(fd)
+    except Exception:
+        os.close(fd)
+        with contextlib.suppress(FileNotFoundError):
+            tmp.unlink()
+        raise
+    os.close(fd)
+    os.replace(tmp, dst)
+    os.chmod(dst, 0o600)
+    return True
+
+
+def _snapshot_sqlite_or_copy(src: Path, dst: Path) -> bool:
+    if not src.is_file():
+        return False
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    for cand in (dst, Path(f"{dst}-wal"), Path(f"{dst}-shm")):
+        with contextlib.suppress(FileNotFoundError):
+            cand.unlink()
+    try:
+        src_uri = f"{src.resolve().as_uri()}?mode=ro"
+        with (
+            contextlib.closing(
+                sqlite3.connect(src_uri, uri=True, timeout=5.0)
+            ) as src_conn,
+            contextlib.closing(sqlite3.connect(str(dst), timeout=5.0)) as dst_conn,
+        ):
+            src_conn.backup(dst_conn)
+        return True
+    except sqlite3.Error:
+        shutil.copy2(src, dst)
+        return True
+
+
+def _safe_rel_inside_root(root: Path, raw_rel: str) -> Path | None:
+    cleaned = (raw_rel or "").strip()
+    if not cleaned or cleaned == ".":
+        return None
+    rel_p = Path(cleaned)
+    if rel_p.is_absolute():
+        return None
+    try:
+        resolved = (root / rel_p).resolve()
+        norm_rel = resolved.relative_to(root.resolve())
+    except (OSError, ValueError):
+        return None
+    return norm_rel if str(norm_rel) not in ("", ".") else None
+
+
+def sync_worktree_testenv(primary_root: Path, wt_path: Path) -> dict[str, Any]:
+    primary_arc = primary_root / ".arc"
+    wt_arc = wt_path / ".arc"
+    wt_arc.mkdir(parents=True, exist_ok=True)
+
+    manifest_src = primary_arc / "arc.json"
+    if manifest_src.is_file():
+        shutil.copy2(manifest_src, wt_arc / "arc.json")
+
+    arc_db_synced = _snapshot_sqlite_or_copy(primary_arc / "arc.db", wt_arc / "arc.db")
+    creds_synced = _copy_secret_file_0600(
+        primary_arc / "test-credentials.local.json",
+        wt_arc / "test-credentials.local.json",
+    )
+    sessions_synced = _copy_secret_file_0600(
+        primary_arc / "sessions.local.json",
+        wt_arc / "sessions.local.json",
+    )
+
+    baseline_dbs: list[str] = []
+    primary_tenv = (read_arc_db(primary_root).get("test_env") or {}).get("envs") or []
+    for env_row in primary_tenv:
+        rel_db = _safe_rel_inside_root(primary_root, str(env_row.get("db_path") or ""))
+        if rel_db is None:
+            continue
+        src_db = primary_root / rel_db
+        dst_db = wt_path / rel_db
+        if not src_db.is_file() or dst_db.exists():
+            continue
+        rel_posix = rel_db.as_posix()
+        is_ignored = rel_posix.startswith(".arc/") or (
+            run_quiet(["git", "check-ignore", "-q", rel_posix], wt_path)[0] == 0
+        )
+        if is_ignored and _snapshot_sqlite_or_copy(src_db, dst_db):
+            baseline_dbs.append(rel_posix)
+
+    wt_tenv = read_arc_db(wt_path).get("test_env") or {}
+    wt_actors = wt_tenv.get("actors") or []
+    wt_seeds = wt_tenv.get("seeds") or []
+    return {
+        "arc_db_synced": arc_db_synced,
+        "credentials_synced": creds_synced,
+        "sessions_synced": sessions_synced,
+        "baseline_dbs": baseline_dbs,
+        "actors_total": len(wt_actors),
+        "actors_ready": sum(1 for a in wt_actors if a.get("credential_ready")),
+        "seeds_total": len(wt_seeds),
+    }
+
+
 def cmd_worktree_spawn(args: argparse.Namespace) -> int:
     primary_root = find_primary_repo_root(Path(args.repo))
     campaign = args.campaign.strip()
@@ -1290,6 +1400,7 @@ def cmd_worktree_spawn(args: argparse.Namespace) -> int:
             )
             return 1
         ensure_arc_ignored(wt_path)
+        testenv_sync = sync_worktree_testenv(primary_root, wt_path)
 
         scope_entries = list(leaf["write_scope"])
         leaf_card_rel = str(leaf.get("leaf_card_rel") or "")
@@ -1338,6 +1449,7 @@ def cmd_worktree_spawn(args: argparse.Namespace) -> int:
             "frozen": list(leaf.get("frozen") or []),
             "leaf_card_rel": leaf_card_rel,
             "gate_started": gate_started,
+            "testenv": testenv_sync,
             "status": "spawned",
             "spawned_at": utc_now(),
         }

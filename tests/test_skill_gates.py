@@ -1257,3 +1257,155 @@ def test_tech_stack_docs_and_web_manifest_security_floors(tmp_path: Path) -> Non
     ok = run_cmd(tmp_path, "bash", str(GATE_SH), "check", "--task", "web-deps")
     assert ok.returncode == 0, ok.stdout + ok.stderr
     assert "web-ui-a11y: PASS" in ok.stdout
+
+
+def test_arc_wave_worktree_spawn_syncs_testenv_credentials_0600_and_baseline_db(
+    tmp_path: Path,
+) -> None:
+    import sqlite3
+    import stat
+
+    init_git_repo(tmp_path)
+    (tmp_path / "a.py").write_text("x = 1\n", encoding="utf-8")
+    (tmp_path / "b.py").write_text("y = 1\n", encoding="utf-8")
+    assert run_cmd(tmp_path, "git", "add", ".").returncode == 0
+    assert run_cmd(tmp_path, "git", "commit", "-m", "init").returncode == 0
+
+    # Prepare registered arc testenv in primary .arc/ (arc.json, arc.db, 0600 credentials & sessions, seeded baseline DB).
+    arc_dir = tmp_path / ".arc"
+    (arc_dir / "verify").mkdir(parents=True, exist_ok=True)
+    (arc_dir / "arc.json").write_text(
+        json.dumps({"active": True, "version": "0.6.0"}) + "\n",
+        encoding="utf-8",
+    )
+
+    baseline_rel = ".arc/verify/baseline.turso.db"
+    with sqlite3.connect(str(tmp_path / baseline_rel)) as bconn:
+        bconn.execute("CREATE TABLE orders (id TEXT PRIMARY KEY, amount INT NOT NULL)")
+        bconn.execute("INSERT INTO orders(id, amount) VALUES ('ORD-9001', 3200)")
+        bconn.commit()
+
+    with sqlite3.connect(str(arc_dir / "arc.db")) as conn:
+        conn.execute(
+            "CREATE TABLE arc_test_envs ("
+            "env_id TEXT PRIMARY KEY, kind TEXT, base_url TEXT, db_engine TEXT, "
+            "db_path TEXT, is_default INT, updated_at TEXT)"
+        )
+        conn.execute(
+            "CREATE TABLE arc_test_actors ("
+            "actor_id TEXT PRIMARY KEY, env_id TEXT, role TEXT, account TEXT, "
+            "credential_key TEXT, login_url TEXT, updated_at TEXT)"
+        )
+        conn.execute(
+            "CREATE TABLE arc_seed_entities ("
+            "entity_key TEXT PRIMARY KEY, env_id TEXT, entity_kind TEXT, "
+            "entity_id TEXT, owner_actor TEXT, source_save_id TEXT)"
+        )
+        conn.execute(
+            "INSERT INTO arc_test_envs VALUES "
+            "('default', 'isolated', '', 'turso', ?, 1, '2026-12-24T00:00:00Z')",
+            (baseline_rel,),
+        )
+        conn.execute(
+            "INSERT INTO arc_test_actors VALUES "
+            "('buyer_a', 'default', 'buyer', 'buyer_a_acct', 'ARC_CRED_BUYER_A', '/api/login', '2026-12-24T00:00:00Z')"
+        )
+        conn.execute(
+            "INSERT INTO arc_test_actors VALUES "
+            "('admin', 'default', 'admin', 'admin_acct', 'ARC_CRED_ADMIN', '/api/login', '2026-12-24T00:00:00Z')"
+        )
+        conn.execute(
+            "INSERT INTO arc_seed_entities VALUES "
+            "('order_paid_01', 'default', 'order', 'ORD-9001', 'buyer_a', '')"
+        )
+        conn.commit()
+
+    creds_payload = {
+        "ARC_CRED_BUYER_A": "BuyerPass#2026!",
+        "ARC_CRED_ADMIN": "AdminPass#2026!",
+    }
+    creds_path = arc_dir / "test-credentials.local.json"
+    creds_path.write_text(json.dumps(creds_payload, indent=2) + "\n", encoding="utf-8")
+    creds_path.chmod(0o600)
+
+    sess_payload = {
+        "buyer_a": {
+            "actor_id": "buyer_a",
+            "env_id": "default",
+            "token": "tok_buyer_shared_01",
+            "auth_header": "Authorization",
+            "auth_prefix": "Bearer ",
+        }
+    }
+    sess_path = arc_dir / "sessions.local.json"
+    sess_path.write_text(json.dumps(sess_payload, indent=2) + "\n", encoding="utf-8")
+    sess_path.chmod(0o600)
+
+    spawn = run_cmd(
+        tmp_path,
+        sys.executable,
+        str(ARC_WAVE),
+        "worktree",
+        "spawn",
+        "--repo",
+        str(tmp_path),
+        "--campaign",
+        "auth-sync",
+        "--leaf",
+        "TASK-A:a.py",
+        "--leaf",
+        "TASK-B:b.py",
+        "--json",
+    )
+    assert spawn.returncode == 0, spawn.stdout + spawn.stderr
+    assert "BuyerPass#2026!" not in spawn.stdout
+    assert "tok_buyer_shared_01" not in spawn.stdout
+    spawn_data = json.loads(spawn.stdout)
+    assert len(spawn_data["spawned"]) == 2
+
+    for entry in spawn_data["spawned"]:
+        tenv_meta = entry["testenv"]
+        assert tenv_meta["arc_db_synced"] is True
+        assert tenv_meta["credentials_synced"] is True
+        assert tenv_meta["sessions_synced"] is True
+        assert tenv_meta["baseline_dbs"] == [baseline_rel]
+        assert tenv_meta["actors_total"] == 2
+        assert tenv_meta["actors_ready"] == 2
+        assert tenv_meta["seeds_total"] == 1
+
+        wt_dir = Path(entry["worktree_path"])
+        wt_creds = wt_dir / ".arc" / "test-credentials.local.json"
+        wt_sess = wt_dir / ".arc" / "sessions.local.json"
+        wt_base_db = wt_dir / baseline_rel
+        assert wt_creds.is_file()
+        assert wt_sess.is_file()
+        assert wt_base_db.is_file()
+        assert stat.S_IMODE(wt_creds.stat().st_mode) == 0o600
+        assert stat.S_IMODE(wt_sess.stat().st_mode) == 0o600
+        assert json.loads(wt_creds.read_text(encoding="utf-8")) == creds_payload
+
+        # Verify arc-wave status inside each child worktree reports all actors ready and clean git tree.
+        st_res = run_cmd(
+            wt_dir,
+            sys.executable,
+            str(ARC_WAVE),
+            "status",
+            "--repo",
+            str(wt_dir),
+            "--json",
+        )
+        assert st_res.returncode == 0, st_res.stdout + st_res.stderr
+        st_json = json.loads(st_res.stdout)
+        assert st_json["git"]["dirty_count"] == 0
+        actors = st_json["arc_db"]["test_env"]["actors"]
+        assert len(actors) == 2
+        assert all(a["credential_ready"] for a in actors)
+
+    # Mutating one child worktree's cloned baseline DB must not mutate primary_root's baseline DB.
+    wt_a = tmp_path / ".arc" / "worktrees" / "auth-sync" / "TASK-A"
+    with sqlite3.connect(str(wt_a / baseline_rel)) as a_conn:
+        a_conn.execute("DELETE FROM orders")
+        a_conn.commit()
+    with sqlite3.connect(str(tmp_path / baseline_rel)) as p_conn:
+        remaining = p_conn.execute("SELECT COUNT(*) FROM orders").fetchone()[0]
+    assert remaining == 1
